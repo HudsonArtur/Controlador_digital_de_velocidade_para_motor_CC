@@ -1,4 +1,5 @@
 {
     "cmake.sourceDirectory": "D:/esp_proj/controleCC/Controlador_digital_de_velocidade_para_motor_CC/controle_motor_dc",
-    "C_Cpp.default.compilerPath": "D:/MinGW/bin/gcc.exe"
+    "C_Cpp.default.compilerPath": "D:/MinGW/bin/gcc.exe",
+    "idf.currentSetup": "D:\\esp\\v6.0.2\\esp-idf"
 }
