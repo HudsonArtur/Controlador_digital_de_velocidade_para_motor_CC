@@ -60,3 +60,6 @@ typedef struct {
     TaskHandle_t h_task_control;
     TaskHandle_t h_task_storage;
 } sys_ipc_t;
+
+extern control_params_t g_shared_params;
+extern sys_status_t g_shared_status;
