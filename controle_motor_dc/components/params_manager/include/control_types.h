@@ -1,25 +1,20 @@
-#pragma once
-#include <stdint.h>
-#include <stdbool.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/semphr.h"
-#include "freertos/event_groups.h"
+/* Gerenciamento de tipos de dados e estruturas do sistema
+ *
+ * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Data: 2026-12-02
+ * Versão: 1.0
+ *
 
-// Bits do EventGroup evt_system
-#define EVT_WIFI_OK         (1 << 0)
-#define EVT_MQTT_OK         (1 << 1)
-#define EVT_WEB_ALIVE       (1 << 2)
-#define EVT_ENC_FAULT       (1 << 3)
-#define EVT_CMD_START       (1 << 4)
-#define EVT_CMD_STOP        (1 << 5)
+*/
 
-// Códigos de falha
-#define FAULT_NONE          0x00
-#define FAULT_ENC_TIMEOUT   0x01
-#define FAULT_WEB_TIMEOUT   0x02
-#define FAULT_DRV_OVERCURR  0x04
 
+#ifndef CONTROL_TYPES_H     /* Guarda de cabecalho */
+#define CONTROL_TYPES_H     /* Definição de cabecalho */
+
+#include <stdbool.h>        /* Uso de variaveis booleanas */
+#include <stdint.h>         /* Uso de tipos de dados de tamanho fixo */
+
+/*  Maquina de Estados (FSM) */
 typedef enum {
     SYS_INIT = 0,
     SYS_IDLE,
@@ -27,39 +22,81 @@ typedef enum {
     SYS_FAULT
 } sys_state_t;
 
+/* Comando Local/Remoto */
+typedef enum {
+    CTRL_MODE_LOCAL = 0,
+    CTRL_MODE_REMOTE
+} ctrl_mode_t;
+
+/* Codigos de falha  */
+typedef enum {
+    FAULT_NONE            = 0,
+    FAULT_ENC_TIMEOUT     = 1,
+    FAULT_WEB_TIMEOUT     = 2,
+    FAULT_DRV_OVERCURRENT = 3
+} fault_code_t;
+
+/* Bits do EventGroup evt_system  */
+
+#define EVT_WIFI_OK     (1U << 0)       /* wifi_manager */
+#define EVT_MQTT_OK     (1U << 1)       /* mqtt_client */
+#define EVT_WEB_ALIVE   (1U << 2)       /* web_server */
+#define EVT_ENC_FAULT   (1U << 3)       /* Ausência/ inconsistência no encoder */
+#define EVT_START       (1U << 4)       /* IDLE -> RUNNING */
+#define EVT_STOP        (1U << 5)       /* RUNNING -> IDLE */
+
+/* Ex: 1U << 0 , << deslocamento p/esquerda ; U = unsigned int ; 0 = bit 0
+o funcionamento é em hexadecimais. Ex 1U << 0 = 0x01, 1U << 1 = 0x02 ... */
+
+/* Parametros de controle (protegida por m_params) */
 typedef struct {
     float setpoint_rpm;
-    float kp, ki, kd;
-    float out_min, out_max;   // Limites de saturação (0.0 .. 100.0 %)
-    bool direction_fwd;
+    float kp;
+    float ki;
+    float kd;
+    float out_min;          /* Lim inf de saturacao (0%) */
+    float out_max;          /* Lim sup de saturacao (100%) */
+    bool  direction_fwd;    /* true = Horario (SH), false = Anti-horario (SAH) */
+    ctrl_mode_t mode;
 } control_params_t;
 
+/* Amostra enviada pela q_telemetry para publicar no tópico MQTT*/
 typedef struct {
-    float rpm_measured;
-    float rpm_setpoint;
-    float pid_output_pct;
-    int8_t direction;
-    sys_state_t state;
-    uint32_t timestamp_ms;
+    float       rpm_measured;
+    float       rpm_setpoint;
+    float       pid_output_pct;
+    int8_t      direction;      /* +1 horario, -1 anti-horario, 0 parado */
+    sys_state_t state;          /* Estado da FSM */
+    uint32_t    timestamp_ms;
 } telemetry_sample_t;
 
+/* Estado global do sistema (protegida por m_status) */
 typedef struct {
     sys_state_t state;
-    uint32_t fault_code;
-    char fault_msg[64];
-    uint32_t timestamp_ms;
+    uint32_t    fault_code;
+    char        fault_msg[64];
+    uint32_t    timestamp_ms;
 } sys_status_t;
 
-typedef struct {
-    QueueHandle_t q_telemetry;      // Profundidade 10
-    QueueHandle_t q_log;            // Profundidade 32
-    QueueHandle_t q_cmd;            // Profundidade 8
-    SemaphoreHandle_t m_params;     // Protege control_params_t
-    SemaphoreHandle_t m_status;     // Protege sys_status_t
-    EventGroupHandle_t evt_system;
-    TaskHandle_t h_task_control;
-    TaskHandle_t h_task_storage;
-} sys_ipc_t;
+/* Tipos de comando enviados via q_cmd */
+typedef enum {
+    CMD_START = 0,
+    CMD_STOP,
+    CMD_RESET_FAULT,
+    CMD_SET_SETPOINT,
+    CMD_SET_GAINS,
+    CMD_SET_DIRECTION,
+    CMD_SET_MODE
+} cmd_type_t;
 
-extern control_params_t g_shared_params;
-extern sys_status_t g_shared_status;
+typedef struct {
+    cmd_type_t type;
+    float      setpoint_rpm;
+    float      kp;
+    float      ki;
+    float      kd;
+    bool       direction_fwd;
+    ctrl_mode_t mode;
+} control_cmd_t;
+
+#endif /* CONTROL_TYPES_H */
