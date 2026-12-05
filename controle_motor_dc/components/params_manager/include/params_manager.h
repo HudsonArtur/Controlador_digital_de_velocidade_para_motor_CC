@@ -4,7 +4,6 @@
  * Data: 2026-12-02
  * Versão: 1.0
  *
-
 */
 
 #ifndef PARAMS_MANAGER_H    /* Guarda de cabecalho */
