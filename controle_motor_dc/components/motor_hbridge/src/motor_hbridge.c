@@ -5,6 +5,7 @@
 static gpio_num_t s_in1, s_in2, s_nslp;
 static bool s_forward = true;
 static uint32_t s_current_duty = 0;
+static bool s_driver_sleeping = false;
 
 static void apply_outputs(void) {
     // Resolução 10-bit (0..1023)
@@ -44,19 +45,31 @@ esp_err_t motor_hb_init(gpio_num_t in1, gpio_num_t in2, gpio_num_t nslp) {
     if (s_nslp != GPIO_NUM_NC) {
         gpio_set_direction(s_nslp, GPIO_MODE_OUTPUT);
         gpio_set_level(s_nslp, 1);
+        s_driver_sleeping = false;
     }
     return ESP_OK;
 }
 
 void motor_set_direction(bool forward) {
     if (s_forward != forward) {
+        s_current_duty = 0;
+        apply_outputs();
         s_forward = forward;
         apply_outputs();
     }
 }
 
 void motor_hb_update_duty(uint32_t duty_pct) {
-    s_current_duty = (duty_pct > 100) ? 100 : duty_pct;
+    duty_pct = (duty_pct > 100) ? 100 : duty_pct;
+    if (duty_pct > 0 && s_nslp != GPIO_NUM_NC && s_driver_sleeping) {
+        gpio_set_level(s_nslp, 1);
+        s_driver_sleeping = false;
+        s_current_duty = 0;
+        apply_outputs();
+        return;
+    }
+
+    s_current_duty = duty_pct;
     apply_outputs();
 }
 
@@ -65,5 +78,6 @@ void motor_stop(void) {
     apply_outputs();
     if (s_nslp != GPIO_NUM_NC) {
         gpio_set_level(s_nslp, 0);
+        s_driver_sleeping = true;
     }
 }

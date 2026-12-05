@@ -13,32 +13,38 @@ void pid_init(pid_t *p, const control_params_t *cp) {
 void pid_reset(pid_t *p) {
     p->integral = 0.0f;
     p->prev_meas = 0.0f;
+    p->derivative_initialized = false;
 }
 
 float pid_compute(pid_t *p, float sp, float meas) {
     float error = sp - meas;
+    float proportional = p->kp * error;
+    float derivative = 0.0f;
 
-    // Termo Proporcional
-    float P = p->kp * error;
-
-    // Termo Derivativo sobre a medição (-Kd * d(meas)/dt)
-    float D = -p->kd * (meas - p->prev_meas) / p->ts;
+    if (p->derivative_initialized && p->ts > 0.0f) {
+        derivative = -p->kd * (meas - p->prev_meas) / p->ts;
+    }
     p->prev_meas = meas;
+    p->derivative_initialized = true;
 
-    // Integração candidata (Trapezoidal / Euler Forward)
-    float new_integral = p->integral + (p->ki * error * p->ts);
-    float output = P + new_integral + D;
+    float candidate_integral = p->integral + (p->ki * error * p->ts);
+    float candidate_output = proportional + candidate_integral + derivative;
 
-    // Saturação + Anti-windup (Clamping condicional)
-    if (output > p->out_max) {
-        output = p->out_max;
-        if (error < 0.0f) p->integral = new_integral; // Permite desintegrar
-    } else if (output < p->out_min) {
-        output = p->out_min;
-        if (error > 0.0f) p->integral = new_integral;
-    } else {
-        p->integral = new_integral;
+    const bool winds_up_high =
+        candidate_output > p->out_max && error > 0.0f;
+    const bool winds_up_low =
+        candidate_output < p->out_min && error < 0.0f;
+
+    if (!winds_up_high && !winds_up_low) {
+        p->integral = candidate_integral;
     }
 
+    const float output = proportional + p->integral + derivative;
+    if (output > p->out_max) {
+        return p->out_max;
+    }
+    if (output < p->out_min) {
+        return p->out_min;
+    }
     return output;
 }

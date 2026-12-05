@@ -13,6 +13,10 @@
 
 #include <stdbool.h>        /* Uso de variaveis booleanas */
 #include <stdint.h>         /* Uso de tipos de dados de tamanho fixo */
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 
 /*  Maquina de Estados (FSM) */
 typedef enum {
@@ -65,6 +69,7 @@ typedef struct {
     float       rpm_measured;
     float       rpm_setpoint;
     float       pid_output_pct;
+    int32_t     loop_jitter_us;
     int8_t      direction;      /* +1 horario, -1 anti-horario, 0 parado */
     sys_state_t state;          /* Estado da FSM */
     uint32_t    timestamp_ms;
@@ -98,5 +103,17 @@ typedef struct {
     bool       direction_fwd;
     ctrl_mode_t mode;
 } control_cmd_t;
+
+typedef struct {
+    SemaphoreHandle_t m_params;
+    SemaphoreHandle_t m_status;
+    EventGroupHandle_t evt_system;
+    QueueHandle_t q_telemetry;
+    QueueHandle_t q_cmd;
+    QueueHandle_t q_log;
+} sys_ipc_t;
+
+extern control_params_t g_shared_params;
+extern sys_status_t g_shared_status;
 
 #endif /* CONTROL_TYPES_H */

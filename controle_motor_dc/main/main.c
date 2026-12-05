@@ -1,10 +1,16 @@
-/* Main fase 0: Verificação de configuração e arquitetura do sistema
+/* Main Fase 2 (Etapa 3 – Base do Controle)
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-02
+ * Autores:
+ * 
+ * João Antônio Pedro Dimitri Farias Martins de Lima
+ * 
+ * && 
+ * 
+ * Hudson Artur de Lima Andrade
+ * 
+ * Data: 2026-12-05
  * Versão: 1.0
- *
-
+ * 
 */
 
 #include <stdio.h>              /* Biblioteca padrão de entrada e saída */

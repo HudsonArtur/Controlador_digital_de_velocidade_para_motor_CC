@@ -11,6 +11,7 @@ typedef struct {
     float ts;
     float integral;
     float prev_meas;
+    bool derivative_initialized;
 } pid_t;
 
 void pid_init(pid_t *pid, const control_params_t *params);
