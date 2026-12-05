@@ -28,6 +28,10 @@
 #define MOTOR_LEDC_CH_IN2       LEDC_CHANNEL_1          /*Escolhido o canal 1, demais 2-7 livres*/
 #define MOTOR_LEDC_FREQ_HZ      20000                   /* 20 kHz (operação silenciosa) */
 #define MOTOR_LEDC_RES_BITS     LEDC_TIMER_10_BIT       /* 0..1023 */
+#define MOTOR_LEDC_MAX_DUTY     ((1U << MOTOR_LEDC_RES_BITS) - 1U)  /* DUTY CYCLE MAXIMO */
+
+#define MOTOR_NOMINAL_VOLT      6.0f         /* Tensao nominal do motor CC */
+#define MOTOR_SUPPLY_VOLT       8.4f         /* Tensao nominal da fonte usada na DRV8833 */
 
 
 /* ==========================================================================
@@ -37,7 +41,7 @@
 #define PIN_ENCODER_B           GPIO_NUM_19  /* Canal C2*/
 
 #define ENCODER_PPR_MOTOR       11           /* Pulsos por revolução */
-#define MOTOR_GEAR_RATIO        35.5f        /* Razão de revolução, f = float */
+#define MOTOR_GEAR_RATIO        34.0f        /* Razão de revolução, f = float */
 #define ENCODER_QUAD_FACTOR     4            /* Contagem em quadratura 4x (bordas A e B) */
 #define ENCODER_COUNTS_PER_REV  (ENCODER_PPR_MOTOR * MOTOR_GEAR_RATIO * ENCODER_QUAD_FACTOR)
 

@@ -1,9 +1,31 @@
-#pragma once
+/* Biblioteca de interface com o periferico PCNT do ESP32 para decodificacao de encoder em quadratura 
+ * 
+ * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Data: 2026-12-05
+ * Versão: 1.0
+*/
 
-#include <stdint.h>
-#include "driver/gpio.h"
-#include "esp_err.h"
+#ifndef ENCODER_PCNT_H      /* Guarda de cabecalho */
+#define ENCODER_PCNT_H      /* Definição do cabecalho */
 
-esp_err_t encoder_init(gpio_num_t pin_a, gpio_num_t pin_b);
-uint32_t encoder_read_and_reset(void);
-int8_t encoder_get_direction(void);
+#include <stdint.h>         /* Uso de tipos de dados de tamanho fixo */
+#include "esp_err.h"        /* Biblioteca de tratamento de erros */
+
+/* Inicializa o periferico PCNT em modo quadratura 4x (C1 e C2) */
+esp_err_t encoder_pcnt_init(void);
+
+/* Le o contador de pulsos com sinal (+ horario / - anti-horario) */
+esp_err_t encoder_pcnt_get_count(int32_t *out_count);
+
+/* Zera o contador e a referencia interna de tempo */
+esp_err_t encoder_pcnt_reset(void);
+
+/* Calcula a velocidade em RPM e o sentido desde a ultima chamada.
+ *
+ *  dt_s    -> Intervalo de tempo em segundos ( > 0).
+ *  out_rpm -> Velocidade calculada em RPM (com sinal). Pode ser NULL.
+ *  out_dir -> Sentido: +1 (horario), -1 (anti-horario), 0 (parado). Pode ser NULL.
+ */
+esp_err_t encoder_pcnt_read_rpm(float dt_s, float *out_rpm, int8_t *out_dir);
+
+#endif /* ENCODER_PCNT_H */

@@ -1,3 +1,5 @@
-idf_component_register(SRCS "src/motor_hbridge.c"
-                       INCLUDE_DIRS "include"
-                       REQUIRES esp_driver_gpio esp_driver_ledc)
+idf_component_register(
+    SRCS "src/motor_hbridge.c"
+    INCLUDE_DIRS "include"
+    REQUIRES esp_driver_ledc esp_driver_gpio board_pins
+)
