@@ -1,4 +1,4 @@
-/* Main fase 1: Validacao do encoder PCNT
+/* Main fase 1: Validacao da ponte H DRV8833 com PWM 8,4V->6,0V
  *
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
  * Data: 2026-12-03
@@ -20,33 +20,65 @@
 
 #include "board_pins.h"         /* Mapeamento de pinos da placa */
 #include "encoder_pcnt.h"       /* Biblioteca de leitura do encoder via PCNT */
-#include "params_manager.h"     /* Biblioteca de gerenciamento de parâmetros */
+#include "motor_hbridge.h"      /* Biblioteca de controle do motor via Ponte-H DRV8833 */
+//#include "params_manager.h"   /* Biblioteca de gerenciamento de parâmetros */
 
-static const char *TAG = "FASE1_CT01";
+static const char *TAG = "FASE1_CT02";
+
+static void run_step_test(int8_t dir, const char *label)
+{
+    const float steps[] = {0.0f, 25.0f, 50.0f, 75.0f, 100.0f}; /* Degraus de velocidade */
+    const int num_steps = sizeof(steps) / sizeof(steps[0]);
+
+    ESP_LOGI(TAG, "--- Iniciando rampa de degraus: %s ---", label);
+
+    for (int i = 0; i < num_steps; i++) {
+        float cmd = steps[i];
+        ESP_ERROR_CHECK(motor_hbridge_set_output(cmd, dir));
+
+        /* Mantem cada degrau por 3 segundos, medindo RPM a cada 500 ms */
+        int64_t t_prev = esp_timer_get_time();
+        for (int k = 0; k < 6; k++) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+
+            int64_t t_now = esp_timer_get_time();
+            float dt_s = (float)(t_now - t_prev) / 1000000.0f;
+            t_prev = t_now;
+
+            float rpm = 0.0f;
+            int8_t enc_dir = 0;
+            ESP_ERROR_CHECK(encoder_pcnt_read_rpm(dt_s, &rpm, &enc_dir));
+            bool fault = motor_hbridge_is_fault();
+
+            ESP_LOGI(TAG, "[%s] Cmd=%5.1f%% | RPM=%+6.1f | EncDir=%+d | ULT_Fault=%s",
+                     label, cmd, rpm, (int)enc_dir, fault ? "FALHA!" : "OK");
+
+            if (fault) {
+                ESP_LOGE(TAG, "Falha detectada no pino ULT! Parando motor.");
+                motor_hbridge_stop();
+                return;
+            }
+        }
+    }
+
+/* Parada obrigatoria antes de inverter o sentido */
+    ESP_ERROR_CHECK(motor_hbridge_stop());
+    ESP_LOGI(TAG, "Motor parado (pausa de seguranca de 2 s)...");
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    /* Descarta pulsos acumulados por inercia durante a pausa */
+    encoder_pcnt_read_rpm(1.0f, NULL, NULL);
+}
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== Fase 1 (CT01): Validacao do Encoder PCNT ===");
+    ESP_LOGI(TAG, "=== Fase 1 (CT02): Ponte H DRV8833 + PWM 8,4V->6,0V ===");
 
     ESP_ERROR_CHECK(encoder_pcnt_init());
-
-    int64_t t_prev = esp_timer_get_time();
+    ESP_ERROR_CHECK(motor_hbridge_init());
 
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(500));     /* Delay de 500 ms */
-
-        int64_t t_now = esp_timer_get_time();               /* Obtém o tempo atual */
-        float dt_s = (float)(t_now - t_prev) / 1000000.0f;  /* Calcula o intervalo de tempo em segundos */
-        t_prev = t_now;                                     /* Atualiza o tempo anterior */
-
-        int32_t count = 0;                                  /* Inicializa a contagem */
-        float rpm = 0.0f;                                   /* Inicializa a velocidade em RPM */
-        int8_t dir = 0;                                     /* Inicializa a direção do movimento*/
-
-        ESP_ERROR_CHECK(encoder_pcnt_get_count(&count));
-        ESP_ERROR_CHECK(encoder_pcnt_read_rpm(dt_s, &rpm, &dir));
-
-        ESP_LOGI(TAG, "Contagem: %+" PRId32 " | RPM: %+6.1f | Dir: %+d",
-                 count, rpm, (int)dir);
+        run_step_test(+1, "HORARIO");
+        run_step_test(-1, "ANTI-HORARIO");
     }
 }

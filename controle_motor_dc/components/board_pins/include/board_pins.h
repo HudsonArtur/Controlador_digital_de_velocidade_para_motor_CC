@@ -1,8 +1,8 @@
 /* Mapeamento de pinos da placa, parâmetros do FreeRTOS e parâmetros do sistema
  * 
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-11-29
- * Versão: 1.0
+ * Data: 2026-12-05
+ * Versão: 1.1
 
 */
 

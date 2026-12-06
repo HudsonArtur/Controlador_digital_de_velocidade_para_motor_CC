@@ -1,27 +1,35 @@
-/* A REVISAR*/
+/* Execução do driver da Ponte-H DRV8833 para controle de motor CC
+ * A REVISAR
+ * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Data: 2026-12-05
+ * Versão: 1.0
+*/
 
-#include "motor_hbridge.h"
-#include "board_pins.h"
+#include "motor_hbridge.h"      /* Declaração das funções do driver */
+#include "board_pins.h"         /* Definições de pinos da placa */
 
-#include "driver/gpio.h"
-#include "driver/ledc.h"
-#include "esp_log.h"
+#include "driver/gpio.h"        /* Funções de controle do GPIO */
+#include "driver/ledc.h"        /* Funções de controle do LEDC */
+#include "esp_log.h"            /* Funções de logging */
 
 static const char *TAG = "MOTOR_HBRIDGE";
 
+/* Variáveis privadas do driver */
 static bool  s_initialized = false;
 static float s_volt_scale  = 1.0f; /* Fator V_nominal / V_fonte (6.0 / 8.4 = 0.714) */
 
+/* Aplica ambos os canais garantindo que nunca fiquem os dois ativos juntos */
 static esp_err_t apply_raw_duty(uint32_t duty_in1, uint32_t duty_in2)
 {
     esp_err_t err;
 
-    /* Aplica ambos os canais garantindo que nunca fiquem os dois ativos juntos */
+    /* Canal 1*/
     err = ledc_set_duty(MOTOR_LEDC_MODE, MOTOR_LEDC_CH_IN1, duty_in1);
     if (err != ESP_OK) return err;
     err = ledc_update_duty(MOTOR_LEDC_MODE, MOTOR_LEDC_CH_IN1);
     if (err != ESP_OK) return err;
 
+    /* Canal 2 */
     err = ledc_set_duty(MOTOR_LEDC_MODE, MOTOR_LEDC_CH_IN2, duty_in2);
     if (err != ESP_OK) return err;
     return ledc_update_duty(MOTOR_LEDC_MODE, MOTOR_LEDC_CH_IN2);
@@ -33,25 +41,25 @@ esp_err_t motor_hbridge_init(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* 1. Calcula o fator de protecao de tensao (trava no maximo em 1.0) */
+    /* 1. Calcula o fator de protecao de tensao (maximo em 1.0) */
     if (MOTOR_SUPPLY_VOLT > MOTOR_NOMINAL_VOLT) {
         s_volt_scale = MOTOR_NOMINAL_VOLT / MOTOR_SUPPLY_VOLT;
     } else {
         s_volt_scale = 1.0f;
     }
 
-    /* 2. Configura o timer LEDC compartilhado por IN1 e IN2 (20 kHz, 10 bits) */
+    /* 2. Timer LEDC compartilhado por IN1 e IN2 (20 kHz, 10 bits) */
     ledc_timer_config_t timer_cfg = {
         .speed_mode      = MOTOR_LEDC_MODE,
         .timer_num       = MOTOR_LEDC_TIMER,
         .duty_resolution = MOTOR_LEDC_RES_BITS,
         .freq_hz         = MOTOR_LEDC_FREQ_HZ,
-        .clk_cfg         = LEDC_AUTO_CLK,
+        .clk_cfg         = LEDC_AUTO_CLK,       /* clk min = 20000 * 1024 = 20,48 MHz*/
     };
     esp_err_t err = ledc_timer_config(&timer_cfg);
     if (err != ESP_OK) return err;
 
-    /* 3. Configura canal IN1 (GPIO 26) iniciando em 0% */
+    /* 3. Canal IN1 (GPIO 26) iniciando em 0% */
     ledc_channel_config_t ch_in1 = {
         .speed_mode = MOTOR_LEDC_MODE,
         .channel    = MOTOR_LEDC_CH_IN1,
@@ -64,7 +72,7 @@ esp_err_t motor_hbridge_init(void)
     err = ledc_channel_config(&ch_in1);
     if (err != ESP_OK) return err;
 
-    /* 4. Configura canal IN2 (GPIO 27) iniciando em 0% */
+    /* 4. Canal IN2 (GPIO 27) iniciando em 0% */
     ledc_channel_config_t ch_in2 = {
         .speed_mode = MOTOR_LEDC_MODE,
         .channel    = MOTOR_LEDC_CH_IN2,
@@ -77,20 +85,20 @@ esp_err_t motor_hbridge_init(void)
     err = ledc_channel_config(&ch_in2);
     if (err != ESP_OK) return err;
 
-    /* 5. Configura pino ULT (nFAULT - GPIO 23) como entrada com pull-up interno */
+    /* 5. Pino ULT (GPIO 23) como entrada com pull-up interno */
     gpio_config_t fault_cfg = {
-        .pin_bit_mask = (1ULL << PIN_MOTOR_FAULT),
+        .pin_bit_mask = (1ULL << PIN_MOTOR_ULT),
         .mode         = GPIO_MODE_INPUT,
         .pull_up_en   = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,      /* Pino lido apenas por software, mudar na fase 3 para negedge */
     };
     err = gpio_config(&fault_cfg);
     if (err != ESP_OK) return err;
 
     s_initialized = true;
     ESP_LOGI(TAG, "DRV8833 iniciado (IN1=GPIO%d, IN2=GPIO%d, ULT=GPIO%d) | Escala %.1fV->%.1fV (Duty max=%.1f%%)",
-             PIN_MOTOR_IN1, PIN_MOTOR_IN2, PIN_MOTOR_FAULT,
+             PIN_MOTOR_IN1, PIN_MOTOR_IN2, PIN_MOTOR_ULT,
              MOTOR_SUPPLY_VOLT, MOTOR_NOMINAL_VOLT, s_volt_scale * 100.0f);
     return ESP_OK;
 }
@@ -101,7 +109,7 @@ esp_err_t motor_hbridge_set_output(float power_pct, int8_t dir)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* Satura entrada logica entre 0% e 100% */
+    /* Entrada logica entre 0% e 100% */
     if (power_pct <= 0.0f || dir == 0) {
         return motor_hbridge_stop();
     }
@@ -110,18 +118,22 @@ esp_err_t motor_hbridge_set_output(float power_pct, int8_t dir)
     }
 
     /* Converte % nominal para duty fisico (0..731 em 8,4 V) */
-    float physical_frac = (power_pct / 100.0f) * s_volt_scale;
-    uint32_t duty_raw = (uint32_t)(physical_frac * (float)MOTOR_LEDC_MAX_DUTY + 0.5f);
-    if (duty_raw > MOTOR_LEDC_MAX_DUTY) {
+    float physical_frac = (power_pct / 100.0f) * s_volt_scale;      /* Converte % para fração física */
+    uint32_t duty_raw = (uint32_t)(physical_frac * (float)MOTOR_LEDC_MAX_DUTY + 0.5f);  /* Converte para 10 bits com arredondamento
+    , 0.5f é para arredondamento para cima ou para baixo a depender do valor */
+    if (duty_raw > MOTOR_LEDC_MAX_DUTY) {       /* Trava de limite superior */
         duty_raw = MOTOR_LEDC_MAX_DUTY;
     }
 
+    /* Slow Decay, pino ativo em HIGH e oposto com PWM invertido */
+    uint32_t inv_duty = MOTOR_LEDC_MAX_DUTY - duty_raw;
+
     if (dir > 0) {
-        /* Sentido horario: PWM em IN1, zero em IN2 */
-        return apply_raw_duty(duty_raw, 0);
+        /* Horario: alterna entre (1,0) Drive e (1,1) Slow Decay , tabela verdade */
+        return apply_raw_duty(MOTOR_LEDC_MAX_DUTY, inv_duty);
     } else {
-        /* Sentido anti-horario: zero em IN1, PWM em IN2 */
-        return apply_raw_duty(0, duty_raw);
+        /* Anti-horario: alterna entre (0,1) Drive e (1,1) Slow Decay, tabela verdade */
+        return apply_raw_duty(inv_duty, MOTOR_LEDC_MAX_DUTY);
     }
 }
 
@@ -138,6 +150,6 @@ bool motor_hbridge_is_fault(void)
     if (!s_initialized) {
         return false;
     }
-    /* Pino ULT (nFAULT) e open-drain ativo em nivel LOW (0) */
-    return (gpio_get_level(PIN_MOTOR_FAULT) == 0);
+    /* Pino ULT é ativo em nivel LOW (0) */
+    return (gpio_get_level(PIN_MOTOR_ULT) == 0);
 }
