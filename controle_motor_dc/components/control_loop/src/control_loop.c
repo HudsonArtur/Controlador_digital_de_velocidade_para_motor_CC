@@ -1,26 +1,49 @@
 // components/control_loop/src/control_loop.c
 #include "control_loop.h"
+#include "board_pins.h"
 #include "encoder_pcnt.h"
 #include "motor_hbridge.h"
 #include "pid.h"
 #include "esp_timer.h"
 
-#define TS_MS               10
-#define TS_SEC              (TS_MS / 1000.0f)
-#define PULSES_PER_REV      (11.0f * 4.0f * 30.0f) // Ajustar fator de redução do motor
-#define LPF_ALPHA           0.35f                  // Coeficiente do filtro digital (RF02)
+#define TS_SEC                       (CONTROL_PERIOD_MS / 1000.0f)
+#define TS_US                        ((int64_t)CONTROL_PERIOD_MS * 1000)
+#define RPM_FILTER_ALPHA             0.35f
+#define SETPOINT_RAMP_RPM_PER_SEC    500.0f
+#define STOP_SPEED_THRESHOLD_RPM     2.0f
+#define STOP_CONFIRM_TICKS           10
 
-void task_control(void *pvParameters) {
-    sys_ipc_t *ipc = (sys_ipc_t *)pvParameters;
+static float ramp_toward(float current, float target, float max_step)
+{
+    const float difference = target - current;
+    if (difference > max_step) {
+        return current + max_step;
+    }
+    if (difference < -max_step) {
+        return current - max_step;
+    }
+    return target;
+}
+
+void task_control(void *pvParameters)
+{
+    sys_ipc_t *ipc = pvParameters;
     TickType_t xLastWakeTime = xTaskGetTickCount();
-    const TickType_t xFrequency = pdMS_TO_TICKS(TS_MS);
+    const TickType_t xFrequency = pdMS_TO_TICKS(CONTROL_PERIOD_MS);
 
     pid_t pid_ctrl = { .ts = TS_SEC };
     control_params_t local_params;
     float rpm_filtered = 0.0f;
+    float ramped_setpoint = 0.0f;
     uint32_t stall_ticks = 0;
+    uint32_t stopped_ticks = 0;
+    bool active_direction = true;
+    bool reversal_pending = false;
+    int64_t previous_cycle_us = 0;
+    bool jitter_initialized = false;
 
-    // Carrega ganhos iniciais
+    configASSERT(xFrequency > 0);
+
     xSemaphoreTake(ipc->m_params, portMAX_DELAY);
     local_params = g_shared_params;
     xSemaphoreGive(ipc->m_params);
@@ -28,16 +51,29 @@ void task_control(void *pvParameters) {
 
     while (1) {
         vTaskDelayUntil(&xLastWakeTime, xFrequency);
+        const int64_t cycle_us = esp_timer_get_time();
+        int64_t jitter = 0;
+        if (jitter_initialized) {
+            jitter = (cycle_us - previous_cycle_us) - TS_US;
+        } else {
+            jitter_initialized = true;
+        }
+        previous_cycle_us = cycle_us;
 
-        // 1. Leitura atômica do PCNT (RF01, RNF03)
+        if (jitter > INT32_MAX) {
+            jitter = INT32_MAX;
+        } else if (jitter < INT32_MIN) {
+            jitter = INT32_MIN;
+        }
+
         uint32_t pulses = encoder_read_and_reset();
         int8_t dir = encoder_get_direction();
 
-        // 2. Conversão para RPM e filtragem digital (RF02)
-        float rpm_raw = ((float)pulses / PULSES_PER_REV) * (60.0f / TS_SEC);
-        rpm_filtered = (LPF_ALPHA * rpm_raw) + ((1.0f - LPF_ALPHA) * rpm_filtered);
+        const float rpm_raw =
+            ((float)pulses / ENCODER_COUNTS_PER_REV) * (60.0f / TS_SEC);
+        rpm_filtered = (RPM_FILTER_ALPHA * rpm_raw) +
+                       ((1.0f - RPM_FILTER_ALPHA) * rpm_filtered);
 
-        // 3. Verifica estado da FSM e notificações de emergência (RF12, RF13)
         sys_state_t current_state;
         xSemaphoreTake(ipc->m_status, portMAX_DELAY);
         current_state = g_shared_status.state;
@@ -47,25 +83,68 @@ void task_control(void *pvParameters) {
             motor_stop();
             pid_reset(&pid_ctrl);
             rpm_filtered = 0.0f;
+            ramped_setpoint = 0.0f;
             stall_ticks = 0;
+            stopped_ticks = 0;
+            reversal_pending = false;
             continue;
         }
 
-        // 4. Obtém cópia segura dos parâmetros (Mutex m_params)
         if (xSemaphoreTake(ipc->m_params, 0) == pdTRUE) {
             local_params = g_shared_params;
             xSemaphoreGive(ipc->m_params);
             pid_ctrl.kp = local_params.kp;
             pid_ctrl.ki = local_params.ki;
             pid_ctrl.kd = local_params.kd;
+            pid_ctrl.out_min = local_params.out_min;
+            pid_ctrl.out_max = local_params.out_max;
         }
 
-        // 5. Executa PID + Anti-Windup (RF03, RF04)
-        float duty = pid_compute(&pid_ctrl, local_params.setpoint_rpm, rpm_filtered);
+        if (local_params.direction_fwd != active_direction) {
+            if (!reversal_pending) {
+                pid_reset(&pid_ctrl);
+                stopped_ticks = 0;
+            }
+            reversal_pending = true;
+        } else {
+            reversal_pending = false;
+            stopped_ticks = 0;
+        }
+        pid_ctrl.out_min = reversal_pending ? 0.0f : local_params.out_min;
+        pid_ctrl.out_max = local_params.out_max;
 
-        // 6. Detecção de falha do encoder sob esforço (RF12)
-        if (duty > 25.0f && pulses == 0) {
-            if (++stall_ticks >= 25) { // 250 ms sem pulsos com duty > 25%
+        const float requested_setpoint =
+            reversal_pending ? 0.0f : local_params.setpoint_rpm;
+        ramped_setpoint = ramp_toward(
+            ramped_setpoint, requested_setpoint,
+            SETPOINT_RAMP_RPM_PER_SEC * TS_SEC);
+
+        if (reversal_pending && pulses == 0 &&
+            rpm_filtered <= STOP_SPEED_THRESHOLD_RPM &&
+            ramped_setpoint <= 0.0f) {
+            stopped_ticks++;
+        } else {
+            stopped_ticks = 0;
+        }
+
+        if (reversal_pending && stopped_ticks >= STOP_CONFIRM_TICKS) {
+            motor_hb_update_duty(0);
+            motor_set_direction(local_params.direction_fwd);
+            active_direction = local_params.direction_fwd;
+            reversal_pending = false;
+            stopped_ticks = 0;
+            pid_reset(&pid_ctrl);
+        }
+
+        float duty =
+            pid_compute(&pid_ctrl, ramped_setpoint, rpm_filtered);
+        if (ramped_setpoint <= 0.0f) {
+            duty = 0.0f;
+        }
+
+        if (!reversal_pending && ramped_setpoint > 0.0f &&
+            duty > 25.0f && pulses == 0) {
+            if (++stall_ticks >= 25) {
                 xEventGroupSetBits(ipc->evt_system, EVT_ENC_FAULT);
                 motor_stop();
                 continue;
@@ -74,18 +153,17 @@ void task_control(void *pvParameters) {
             stall_ticks = 0;
         }
 
-        // 7. Atuação na Ponte H (RF05)
-        motor_set_direction(local_params.direction_fwd);
+        motor_set_direction(active_direction);
         motor_hb_update_duty((uint32_t)duty);
 
-        // 8. Enfileira telemetria sem bloquear a malha (RNF04)
         telemetry_sample_t sample = {
             .rpm_measured = rpm_filtered,
-            .rpm_setpoint = local_params.setpoint_rpm,
+            .rpm_setpoint = ramped_setpoint,
             .pid_output_pct = duty,
             .direction = dir,
             .state = current_state,
-            .timestamp_ms = (uint32_t)(esp_timer_get_time() / 1000ULL)
+            .timestamp_ms = (uint32_t)(cycle_us / 1000),
+            .loop_jitter_us = (int32_t)jitter
         };
         xQueueSend(ipc->q_telemetry, &sample, 0);
     }
