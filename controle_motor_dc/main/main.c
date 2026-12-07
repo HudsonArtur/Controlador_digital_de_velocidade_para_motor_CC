@@ -1,77 +1,61 @@
-/* Main fase 1: Validacao da interface local (potenciometro, botoes e LEDs)
- *
+/* Main fase 1: Validacao do display oled
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-03
+ * Data: 2026-12-07
  * Versão: 1.0
  *
 */
 
-#include <stdio.h>              /* Biblioteca padrão de entrada e saída */
+#include <stdio.h>
 #include <stdint.h>
-#include <stdbool.h>
-#include <inttypes.h>          /* Biblioteca de tipos inteiros para imprimir uint32_t */
-#include "esp_log.h"            /* Biblioteca de logging */
-//#include "esp_partition.h"      /* Biblioteca de gerenciamento de partições */
-//#include "esp_system.h"         /* Biblioteca de sistema */
-//#include "esp_heap_caps.h"      /* Biblioteca de gerenciamento de memória */
-#include "esp_timer.h"          /* Biblioteca de timer */
-//#include "esp_littlefs.h"       /* Biblioteca de sistema de arquivos LittleFS */
-#include "freertos/FreeRTOS.h"  /* Biblioteca do FreeRTOS */
-#include "freertos/task.h"      /* Biblioteca de tarefas */
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
-
-#include "board_pins.h"         /* Mapeamento de pinos da placa */
-#include "encoder_pcnt.h"       /* Biblioteca de leitura do encoder via PCNT */
-#include "motor_hbridge.h"      /* Biblioteca de controle do motor via Ponte-H DRV8833 */
-//#include "params_manager.h"   /* Biblioteca de gerenciamento de parâmetros */
+#include "board_pins.h"
 #include "local_ui.h"
+#include "display_oled.h"
 
-
-
-
-static const char *TAG = "FASE1_CT03";
-
-#define TEST_MAX_RPM    170.0f
-
-static const char *dir_to_str(int8_t dir)
-{
-    if (dir > 0) return "HORARIO (SH)";
-    if (dir < 0) return "ANTI-HORARIO (SAH)";
-    return "PARADO";
-}
+static const char *TAG = "FASE1_CT03_OLED";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== Fase 1 (CT03 - Parte 1): Potenciometro + Botoes + LEDs ===");
+    ESP_LOGI(TAG, "=== Fase 1 (CT03 - Parte 2): Validacao do Display OLED ===");
 
     ESP_ERROR_CHECK(local_ui_init());
+    ESP_ERROR_CHECK(display_oled_init());
 
-    int8_t active_dir = 0; /* Inicia parado (LEDs apagados) */
+    int8_t active_dir = 0;
     ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
 
+    int64_t last_refresh_us = 0;
+
     while (1) {
-        /* 1. Verifica clique nos botoes com debounce de 50 ms */
+        /* 1. Polling dos botoes a cada 20 ms */
         local_btn_event_t ev = local_ui_poll_buttons();
+        bool force_redraw = false;
+
         if (ev == LOCAL_BTN_CW_PRESSED) {
             active_dir = (active_dir == +1) ? 0 : +1;
             ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
-            ESP_LOGI(TAG, "Botao BRANCO (SH) -> Sentido: %s", dir_to_str(active_dir));
+            ESP_LOGI(TAG, "SH pressionado -> dir=%d", (int)active_dir);
+            force_redraw = true;
         } else if (ev == LOCAL_BTN_CCW_PRESSED) {
             active_dir = (active_dir == -1) ? 0 : -1;
             ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
-            ESP_LOGI(TAG, "Botao VERMELHO (SAH) -> Sentido: %s", dir_to_str(active_dir));
+            ESP_LOGI(TAG, "SAH pressionado -> dir=%d", (int)active_dir);
+            force_redraw = true;
         }
 
-        /* 2. Le o potenciometro e imprime apenas quando variar acima da histerese */
-        int   pot_raw = 0;
-        float pot_pct = 0.0f;
-        float pot_rpm = 0.0f;
-        bool  changed = false;
+        /* 2. Atualiza o OLED a cada 250 ms (DISPLAY_PERIOD_MS) ou no clique */
+        int64_t now_us = esp_timer_get_time();
+        if (force_redraw || (now_us - last_refresh_us) >= (DISPLAY_PERIOD_MS * 1000LL)) {
+            last_refresh_us = now_us;
+            uint32_t uptime_s = (uint32_t)(now_us / 1000000LL);
+            const char *state_str = (active_dir == 0) ? "IDLE" : "RUN";
+            float sp_sim = (active_dir == 0) ? 0.0f : 102.0f;
 
-        ESP_ERROR_CHECK(local_ui_read_pot(TEST_MAX_RPM, &pot_raw, &pot_pct, &pot_rpm, &changed));
-        if (changed) {
-            ESP_LOGI(TAG, "POT -> Raw: %4d | %5.1f%% | Setpoint: %5.1f RPM | Dir: %s",
-                     pot_raw, pot_pct, pot_rpm, dir_to_str(active_dir));
+            ESP_ERROR_CHECK(display_oled_show_status(state_str, sp_sim, 0.0f, active_dir, uptime_s));
         }
 
         vTaskDelay(pdMS_TO_TICKS(20));
