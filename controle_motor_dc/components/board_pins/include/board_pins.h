@@ -54,6 +54,8 @@
 
 #define PIN_BTN_CW              GPIO_NUM_32     /* SH  - Sentido Horario, pull-up */
 #define PIN_BTN_CCW             GPIO_NUM_33     /* SAH - Sentido Anti-horario, pull-up */
+#define PIN_LED_CW              GPIO_NUM_25  /* LED indicador de Sentido Horario */
+#define PIN_LED_CCW             GPIO_NUM_13  /* LED indicador de Sentido Anti-horario */
 
 /* ==========================================================================
  * 4. BLOCO DE VISUALIZACAO LOCAL: Display OLED (I2C)

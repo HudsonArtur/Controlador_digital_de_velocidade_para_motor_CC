@@ -1,5 +1,5 @@
 idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
-    REQUIRES board_pins params_manager esp_partition esp_timer encoder_pcnt motor_hbridge
+    REQUIRES board_pins params_manager esp_partition esp_timer encoder_pcnt motor_hbridge local_ui
 )
