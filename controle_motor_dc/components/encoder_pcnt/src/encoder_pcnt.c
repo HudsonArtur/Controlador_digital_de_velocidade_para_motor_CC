@@ -169,17 +169,17 @@ esp_err_t encoder_pcnt_read_rpm(float dt_s, float *out_rpm, int8_t *out_dir)
 
     if (out_dir != NULL) {                  
         if (delta > 0) {                    /* Verifica se a diferença é positiva */
-            *out_dir = 1;                   /* Define a direção como horária */
+            *out_dir = -1;
         } else if (delta < 0) {             /* Verifica se a diferença é negativa */
-            *out_dir = -1;                  /* Define a direção como anti-horária */
+            *out_dir = 1;
         } else {
             *out_dir = 0;                   /* Define a direção como parada */
         }
     }
 
     if (out_rpm != NULL) {
-        /* RPM = (delta / contagens_por_volta) * (60 / dt_s) */
-        *out_rpm = ((float)delta / ENCODER_COUNTS_PER_REV) * (60.0f / dt_s);
+        /* Inverte o sinal do encoder para alinhar RPM positivo ao sentido comandado. */
+        *out_rpm = -((float)delta / ENCODER_COUNTS_PER_REV) * (60.0f / dt_s);
     }
 
     return ESP_OK;
