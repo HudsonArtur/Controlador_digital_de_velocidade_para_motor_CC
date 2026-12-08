@@ -59,7 +59,7 @@ typedef struct {
     ctrl_mode_t mode;
 } control_params_t;
 
-/* Amostra enviada pela q_telemetry para publicar no tópico MQTT*/
+/* Amostra enviada pela q_telemetry para publicar no tópico MQTT */
 typedef struct {
     float       rpm_measured;
     float       rpm_setpoint;

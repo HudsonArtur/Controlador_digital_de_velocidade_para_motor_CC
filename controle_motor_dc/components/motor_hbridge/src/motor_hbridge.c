@@ -1,5 +1,5 @@
 /* Execução do driver da Ponte-H DRV8833 para controle de motor CC
- * A REVISAR
+ * 
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
  * Data: 2026-12-05
  * Versão: 1.0

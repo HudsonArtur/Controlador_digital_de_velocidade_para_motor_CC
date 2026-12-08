@@ -1,34 +1,31 @@
-#ifndef DISPLAY_OLED_H
-#define DISPLAY_OLED_H
-
-#include <stdint.h>
-#include "esp_err.h"
-
-/**
- * @brief Inicializa o barramento I2C master, testa presenca do OLED (0x3C)
- *        e configura o controlador SSD1306 (128x64).
+/* Biblioteca do Display OLED SSD1306
+ *
+ * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Data: 2026-12-06
+ * Versão: 1.0
  */
+
+
+#ifndef DISPLAY_OLED_H      /* Guarda de cabecalho */
+#define DISPLAY_OLED_H      /* Definição de cabecalho */
+
+#include <stdint.h>         /* Tipos de dados de tamanho fixo */
+#include "esp_err.h"        /* Biblioteca de tratamento de erros */
+
+/* Inicializa o I2C master, testa presenca do OLED (0x3C) e configura o controlador SSD1306 */
 esp_err_t display_oled_init(void);
 
-/**
- * @brief Limpa o framebuffer interno (nao envia ao display ate chamar refresh).
- */
+/* Limpa o framebuffer interno */
 void display_oled_clear(void);
 
-/**
- * @brief Desenha uma string ASCII na pagina (0..7) e coluna (0..127).
- *        Cada pagina tem 8 pixels de altura; cada caractere ocupa 6 colunas.
- */
+/* Desenha as informações no display OLED  
+ * Cada pagina tem 8 pixels de altura; cada caractere ocupa 6 colunas */
 void display_oled_draw_text(uint8_t page, uint8_t col, const char *text);
 
-/**
- * @brief Envia todo o framebuffer (128x64) ao display via I2C.
- */
+/* Envia o framebuffer via I2C */
 esp_err_t display_oled_refresh(void);
 
-/**
- * @brief Monta e atualiza a tela padrao de status do controlador.
- */
+/* Monta e atualiza a tela de status do controlador */
 esp_err_t display_oled_show_status(const char *state_str, float sp_rpm,
                                    float pv_rpm, int8_t dir, uint32_t uptime_s);
 
