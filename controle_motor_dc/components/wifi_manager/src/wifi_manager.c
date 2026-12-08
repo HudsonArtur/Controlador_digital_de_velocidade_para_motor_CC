@@ -18,10 +18,11 @@ void task_comm(void *pvParameters)
 
     while (true) {
         if (xQueueReceive(ipc->q_telemetry, &sample, pdMS_TO_TICKS(1000)) == pdTRUE) {
-            ESP_LOGI(TAG, "RPM %.1f / %.1f, duty %.1f%%",
+            ESP_LOGI(TAG, "RPM %.1f / %.1f, duty %.1f%%, jitter %ld us",
                      (double)sample.rpm_measured,
                      (double)sample.rpm_setpoint,
-                     (double)sample.pid_output_pct);
+                     (double)sample.pid_output_pct,
+                     (long)sample.loop_jitter_us);
         }
     }
 }

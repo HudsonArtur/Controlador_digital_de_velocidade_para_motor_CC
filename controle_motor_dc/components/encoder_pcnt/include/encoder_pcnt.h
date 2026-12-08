@@ -14,7 +14,7 @@
 /* Inicializa o periferico PCNT em modo quadratura 4x (C1 e C2) */
 esp_err_t encoder_pcnt_init(void);
 
-/* Le o contador de pulsos com sinal (+ horario / - anti-horario) */
+/* Le a contagem assinada bruta do PCNT */
 esp_err_t encoder_pcnt_get_count(int32_t *out_count);
 
 /* Zera o contador e a referencia interna de tempo */
@@ -24,7 +24,8 @@ esp_err_t encoder_pcnt_reset(void);
  *
  *  dt_s    -> Intervalo de tempo em segundos ( > 0).
  *  out_rpm -> Velocidade calculada em RPM (com sinal). Pode ser NULL.
- *  out_dir -> Sentido: +1 (horario), -1 (anti-horario), 0 (parado). Pode ser NULL.
+ *  out_dir -> Sentido após inversão por software: +1 positivo, -1 oposto, 0 parado.
+ *             Pode ser NULL.
  */
 esp_err_t encoder_pcnt_read_rpm(float dt_s, float *out_rpm, int8_t *out_dir);
 

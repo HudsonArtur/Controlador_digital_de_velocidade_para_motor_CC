@@ -9,6 +9,23 @@
 #include "params_manager.h"     /* Bibloteca padrão de parâmetros */
 #include <stddef.h>             /* Uso da função NULL */
 
+control_params_t g_shared_params = {
+    .setpoint_rpm = DEFAULT_SETPOINT_RPM,
+    .kp = DEFAULT_PID_KP,
+    .ki = DEFAULT_PID_KI,
+    .kd = DEFAULT_PID_KD,
+    .out_min = DEFAULT_OUT_MIN_PCT,
+    .out_max = DEFAULT_OUT_MAX_PCT,
+    .direction_fwd = true,
+    .mode = CTRL_MODE_LOCAL,
+};
+
+sys_status_t g_shared_status = {
+    .state = SYS_INIT,
+    .fault_code = FAULT_NONE,
+};
+
+
 /* Carrega os valores padrão, recebendo o endereço de memória do struct */
 /* Essa funçao prepara os dados no modo local, porem não liga o motor e nem inicia o controle */
 void params_load_defaults(control_params_t *params)
@@ -63,3 +80,4 @@ const char *sys_state_to_str(sys_state_t state)
         default:          return "UNKNOWN";     /* Tratamento para estados não reconhecidos no fsm_manager */
     }
 }
+
