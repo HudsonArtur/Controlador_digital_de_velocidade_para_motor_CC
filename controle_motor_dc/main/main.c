@@ -1,4 +1,4 @@
-/* Main fase 1: Validacao do display oled
+/* Main fase 3: Inicialização do IPC e criação das tasks do FreeRTOS
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
  * Data: 2026-12-07
  * Versão: 1.0
@@ -6,58 +6,119 @@
 */
 
 #include <stdio.h>
-#include <stdint.h>
+#include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "board_pins.h"
+#include "control_types.h"
+#include "params_manager.h"
+#include "encoder_pcnt.h"
+#include "motor_hbridge.h"
 #include "local_ui.h"
 #include "display_oled.h"
+#include "control_loop.h"
+#include "supervisor.h"
 
-static const char *TAG = "FASE1_CT03_OLED";
+static const char *TAG = "MAIN_FASE3";
+
+/* Objeto IPC estatico para permanecer valido durante toda a execucao das tasks */
+static sys_ipc_t s_ipc;
+
+/* Tarefa de baixa prioridade (Core 0): atualiza OLED a cada 250 ms */
+static void task_display(void *pvParameters)
+{
+    sys_ipc_t *ipc = (sys_ipc_t *)pvParameters;
+    TickType_t last_wake = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(DISPLAY_PERIOD_MS);
+
+    telemetry_sample_t latest = {0};
+
+    while (1) {
+        vTaskDelayUntil(&last_wake, period);
+
+        /* Bloco 3.1: drena q_telemetry para manter a amostra mais recente.
+         * (No Bloco 3.2, task_comm consumira q_telemetry e atualizara um snapshot.) */
+        telemetry_sample_t rx;
+        while (xQueueReceive(ipc->q_telemetry, &rx, 0) == pdTRUE) {
+            latest = rx;
+        }
+
+        sys_status_t status;
+        xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+        status = g_shared_status;
+        xSemaphoreGive(ipc->m_status);
+
+        control_params_t params;
+        xSemaphoreTake(ipc->m_params, portMAX_DELAY);
+        params = g_shared_params;
+        xSemaphoreGive(ipc->m_params);
+
+        uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+
+        if (status.state == SYS_FAULT) {
+            display_oled_clear();
+            display_oled_draw_text(0, 0, "!!! FALHA ATIVA !!!");
+            display_oled_draw_text(1, 0, "--------------------");
+            display_oled_draw_text(3, 0, status.fault_msg);
+            display_oled_draw_text(5, 0, "LIGUE 8.4V E CLIQUE");
+            display_oled_draw_text(6, 0, "SH OU SAH P/ RESET");
+            display_oled_refresh();
+        } else {
+            float  sp  = params.setpoint_rpm;
+            float  pv  = (status.state == SYS_RUNNING) ? latest.rpm_measured : 0.0f;
+            int8_t dir = (status.state == SYS_RUNNING)
+                         ? (params.direction_fwd ? +1 : -1)
+                         : 0;
+
+            display_oled_show_status(sys_state_to_str(status.state), sp, pv, dir, uptime_s);
+        }
+    }
+}
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== Fase 1 (CT03 - Parte 2): Validacao do Display OLED ===");
+    ESP_LOGI(TAG, "=== Fase 3 (Bloco 3.1): FreeRTOS + FSM + PID + Seguranca ===");
 
+    /* 1. Inicializa estado e parametros globais protegidos */
+    params_load_defaults(&g_shared_params);
+    g_shared_params.setpoint_rpm  = 102.0f; /* 60% de 170 RPM para teste inicial */
+    g_shared_params.direction_fwd = true;
+    g_shared_params.mode          = CTRL_MODE_LOCAL;
+    params_sanitize(&g_shared_params);
+
+    memset(&g_shared_status, 0, sizeof(g_shared_status));
+    g_shared_status.state = SYS_INIT;
+
+    /* 2. Inicializa todos os drivers de hardware da Fase 1 */
+    ESP_ERROR_CHECK(encoder_pcnt_init());
+    ESP_ERROR_CHECK(motor_hbridge_init());
     ESP_ERROR_CHECK(local_ui_init());
     ESP_ERROR_CHECK(display_oled_init());
 
-    int8_t active_dir = 0;
-    ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
+    /* 3. Cria primitivas de IPC do FreeRTOS (Tabela 3) */
+    s_ipc.m_params    = xSemaphoreCreateMutex();
+    s_ipc.m_status    = xSemaphoreCreateMutex();
+    s_ipc.evt_system  = xEventGroupCreate();
+    s_ipc.q_telemetry = xQueueCreate(QUEUE_TELEMETRY_LEN, sizeof(telemetry_sample_t));
+    s_ipc.q_cmd       = xQueueCreate(QUEUE_CMD_LEN, sizeof(control_cmd_t));
+    s_ipc.q_log       = NULL; /* Reservado para a Fase 4 (LittleFS) */
 
-    int64_t last_refresh_us = 0;
+    configASSERT(s_ipc.m_params    != NULL);
+    configASSERT(s_ipc.m_status    != NULL);
+    configASSERT(s_ipc.evt_system  != NULL);
+    configASSERT(s_ipc.q_telemetry != NULL);
+    configASSERT(s_ipc.q_cmd       != NULL);
 
-    while (1) {
-        /* 1. Polling dos botoes a cada 20 ms */
-        local_btn_event_t ev = local_ui_poll_buttons();
-        bool force_redraw = false;
+    /* 4. Cria as tarefas respeitando prioridades e separacao por nucleo */
+    xTaskCreatePinnedToCore(task_control,    "task_control",    TASK_CONTROL_STACK,
+                            &s_ipc, TASK_CONTROL_PRIO,    NULL, 1); /* Core 1: tempo real */
+    xTaskCreatePinnedToCore(task_supervisor, "task_supervisor", TASK_SUPERVISOR_STACK,
+                            &s_ipc, TASK_SUPERVISOR_PRIO, NULL, 0); /* Core 0: supervisao */
+    xTaskCreatePinnedToCore(task_display,    "task_display",    TASK_DISPLAY_STACK,
+                            &s_ipc, TASK_DISPLAY_PRIO,    NULL, 0); /* Core 0: OLED */
 
-        if (ev == LOCAL_BTN_CW_PRESSED) {
-            active_dir = (active_dir == +1) ? 0 : +1;
-            ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
-            ESP_LOGI(TAG, "SH pressionado -> dir=%d", (int)active_dir);
-            force_redraw = true;
-        } else if (ev == LOCAL_BTN_CCW_PRESSED) {
-            active_dir = (active_dir == -1) ? 0 : -1;
-            ESP_ERROR_CHECK(local_ui_set_direction_leds(active_dir));
-            ESP_LOGI(TAG, "SAH pressionado -> dir=%d", (int)active_dir);
-            force_redraw = true;
-        }
-
-        /* 2. Atualiza o OLED a cada 250 ms (DISPLAY_PERIOD_MS) ou no clique */
-        int64_t now_us = esp_timer_get_time();
-        if (force_redraw || (now_us - last_refresh_us) >= (DISPLAY_PERIOD_MS * 1000LL)) {
-            last_refresh_us = now_us;
-            uint32_t uptime_s = (uint32_t)(now_us / 1000000LL);
-            const char *state_str = (active_dir == 0) ? "IDLE" : "RUN";
-            float sp_sim = (active_dir == 0) ? 0.0f : 102.0f;
-
-            ESP_ERROR_CHECK(display_oled_show_status(state_str, sp_sim, 0.0f, active_dir, uptime_s));
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
+    ESP_LOGI(TAG, "Tarefas FreeRTOS iniciadas. Aguardando comando SH/SAH.");
 }

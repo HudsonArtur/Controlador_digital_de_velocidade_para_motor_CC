@@ -7,6 +7,7 @@
 
 #include "encoder_pcnt.h"       /* Biblioteca de interface */
 #include "board_pins.h"         /* Definições de pinos */
+#include "driver/gpio.h"        /* Configuração de GPIO */
 
 #include <stddef.h>             /* Uso da função NULL */
 #include "driver/pulse_cnt.h"   /* Driver do PCNT */
@@ -75,6 +76,14 @@ esp_err_t encoder_pcnt_init(void)
     if (err != ESP_OK) {
         return err;
     }
+    
+    /* Evita pinos flutuando e captando ruido PWM quando o cabo e desconectado */
+    err = gpio_set_pull_mode(PIN_ENCODER_A, GPIO_PULLUP_ONLY);
+    if (err != ESP_OK) return err;
+
+    err = gpio_set_pull_mode(PIN_ENCODER_B, GPIO_PULLUP_ONLY);
+    if (err != ESP_OK) return err;
+
 
     /* 4. Regras de borda e nivel para encoder */
     err = pcnt_channel_set_edge_action(chan_a,

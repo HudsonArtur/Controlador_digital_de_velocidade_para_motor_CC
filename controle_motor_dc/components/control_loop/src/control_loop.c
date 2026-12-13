@@ -1,5 +1,9 @@
 // components/control_loop/src/control_loop.c
 #include "control_loop.h"
+
+#include <math.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "board_pins.h"
 #include "encoder_pcnt.h"
 #include "motor_hbridge.h"
@@ -12,6 +16,10 @@
 #define SETPOINT_RAMP_RPM_PER_SEC    500.0f
 #define STOP_SPEED_THRESHOLD_RPM     2.0f
 #define STOP_CONFIRM_TICKS           10
+#define ENC_FAULT_MIN_SP_RPM         10.0f  /* Setpoint minimo para monitorar falha */
+#define ENC_FAULT_MIN_DUTY_PCT       15.0f  /* Limiar menor para atuar ja na partida */
+#define ENC_FAULT_MIN_RPM            5.0f   /* Abaixo deste valor considera eixo sem leitura */
+#define ENC_FAULT_TICKS              25     /* tempo mínimo de falha: 25 x 10 ms = 250 ms */
 
 static float ramp_toward(float current, float target, float max_step)
 {
@@ -66,11 +74,15 @@ void task_control(void *pvParameters)
             jitter = INT32_MIN;
         }
 
-        uint32_t pulses = encoder_read_and_reset();
-        int8_t dir = encoder_get_direction();
+        /* Leitura do encoder via API validada da Fase 1 */
+        float rpm_signed = 0.0f;
+        int8_t dir = 0;
+        encoder_pcnt_read_rpm(TS_SEC, &rpm_signed, &dir);
 
-        const float rpm_raw =
-            ((float)pulses / ENCODER_COUNTS_PER_REV) * (60.0f / TS_SEC);
+        /* Modulo positivo para o PID; dir == 0 indica ausencia de pulsos */
+        const float rpm_raw = fabsf(rpm_signed);
+        const bool no_pulses = (dir == 0);
+
         rpm_filtered = (RPM_FILTER_ALPHA * rpm_raw) +
                        ((1.0f - RPM_FILTER_ALPHA) * rpm_filtered);
 
@@ -80,7 +92,7 @@ void task_control(void *pvParameters)
         xSemaphoreGive(ipc->m_status);
 
         if (current_state != SYS_RUNNING) {
-            motor_stop();
+            motor_hbridge_stop();
             pid_reset(&pid_ctrl);
             rpm_filtered = 0.0f;
             ramped_setpoint = 0.0f;
@@ -119,7 +131,7 @@ void task_control(void *pvParameters)
             ramped_setpoint, requested_setpoint,
             SETPOINT_RAMP_RPM_PER_SEC * TS_SEC);
 
-        if (reversal_pending && pulses == 0 &&
+        if (reversal_pending && no_pulses &&
             rpm_filtered <= STOP_SPEED_THRESHOLD_RPM &&
             ramped_setpoint <= 0.0f) {
             stopped_ticks++;
@@ -128,33 +140,38 @@ void task_control(void *pvParameters)
         }
 
         if (reversal_pending && stopped_ticks >= STOP_CONFIRM_TICKS) {
-            motor_hb_update_duty(0);
-            motor_set_direction(local_params.direction_fwd);
+            motor_hbridge_stop();
             active_direction = local_params.direction_fwd;
             reversal_pending = false;
             stopped_ticks = 0;
             pid_reset(&pid_ctrl);
         }
 
-        float duty =
-            pid_compute(&pid_ctrl, ramped_setpoint, rpm_filtered);
+        float duty = pid_compute(&pid_ctrl, ramped_setpoint, rpm_filtered);
         if (ramped_setpoint <= 0.0f) {
             duty = 0.0f;
         }
 
-        if (!reversal_pending && ramped_setpoint > 0.0f &&
-            duty > 25.0f && pulses == 0) {
-            if (++stall_ticks >= 25) {
+        const bool motor_commanded = (!reversal_pending &&
+                              ramped_setpoint >= ENC_FAULT_MIN_SP_RPM &&
+                              duty >= ENC_FAULT_MIN_DUTY_PCT);
+        const bool encoder_missing = (rpm_filtered < ENC_FAULT_MIN_RPM);
+
+        if (motor_commanded && encoder_missing) {
+            if (++stall_ticks >= ENC_FAULT_TICKS) {
                 xEventGroupSetBits(ipc->evt_system, EVT_ENC_FAULT);
-                motor_stop();
+                motor_hbridge_stop();
                 continue;
             }
-        } else {
-            stall_ticks = 0;
-        }
+        } else if (stall_ticks > 0) {
+            stall_ticks--;  /* Decrementa gradualmente para que 1 pulso nao zere a contagem */
+        }   
 
-        motor_set_direction(active_direction);
-        motor_hb_update_duty((uint32_t)duty);
+        if (duty <= 0.0f) {
+            motor_hbridge_stop();
+        } else {
+            motor_hbridge_set_output(duty, active_direction ? +1 : -1);
+        }
 
         telemetry_sample_t sample = {
             .rpm_measured = rpm_filtered,
