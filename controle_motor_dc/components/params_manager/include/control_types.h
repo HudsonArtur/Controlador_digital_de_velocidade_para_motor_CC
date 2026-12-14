@@ -1,8 +1,8 @@
 /* Gerenciamento de tipos de dados e estruturas do sistema
  *
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-02
- * Versão: 1.0
+ * Data: 2026-12-13
+ * Versão: 1.1
  *
 */
 
@@ -10,8 +10,8 @@
 #ifndef CONTROL_TYPES_H     /* Guarda de cabecalho */
 #define CONTROL_TYPES_H     /* Definição de cabecalho */
 
-#include <stdbool.h>        /* Uso de variaveis booleanas */
-#include <stdint.h>         /* Uso de tipos de dados de tamanho fixo */
+#include <stdbool.h>                /* Uso de variaveis booleanas */
+#include <stdint.h>                 /* Uso de tipos de dados de tamanho fixo */
 #include "freertos/FreeRTOS.h"      /* Biblioteca do FreeRTOS */
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
@@ -110,6 +110,7 @@ typedef struct {
     QueueHandle_t q_telemetry;
     QueueHandle_t q_cmd;
     QueueHandle_t q_log;
+    TaskHandle_t h_task_control;        /* Handle para leitura da tarefa de controle */
 } sys_ipc_t;
 
 extern control_params_t g_shared_params;

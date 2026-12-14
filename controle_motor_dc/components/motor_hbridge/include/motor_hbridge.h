@@ -1,8 +1,8 @@
 /* Biblioteca para controle de motor CC via ponte H DRV8833 (IN1, IN2, ULT)
  *
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-05
- * Versão: 1.0
+ * Data: 2026-12-13
+ * Versão: 1.1
 */
 
 #ifndef MOTOR_HBRIDGE_H     /* Guarda de cabecalho */
@@ -27,5 +27,8 @@ esp_err_t motor_hbridge_stop(void);
  * true se houver falha de sobrecorrente, temperatura ou subtensao.
  */
 bool motor_hbridge_is_fault(void);
+
+bool motor_hbridge_is_fault_pin_low(void);  /* Verifica se o pino ULT está em nível baixo */
+void motor_hbridge_clear_fault_latch(void); /* Limpa o latch de falha */
 
 #endif /* MOTOR_HBRIDGE_H */

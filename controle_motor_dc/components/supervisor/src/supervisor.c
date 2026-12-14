@@ -2,8 +2,8 @@
  * leitura de botoes e potenciometro, e envio de comandos para a FSM de controle
  *
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-08
- * Versão: 1.0
+ * Data: 2026-12-13
+ * Versão: 1.1
 
 */
 
@@ -26,6 +26,11 @@ static const char *TAG = "SUPERVISOR";
 #define SUPERVISOR_FALLBACK_RPM     102.0f  /* 60% de max_rpm */
 #define SUPERVISOR_MAX_RPM          170.0f  /* Teto real medido no CT02 */
 
+/* Timeout de seguranca por perda de comunicacao remota  */
+#define COMM_LINK_TIMEOUT_MS        5000U   /* 5 s sem Wi-Fi ou MQTT em modo remoto */
+#define COMM_HB_TIMEOUT_MS          10000U  /* 10 s sem comando ou {"hb":1} do Scada */
+#define SUPERVISOR_ENABLE_HB_CHECK  1       /* 1 = vigia enlace + heartbeat; 0 = apenas enlace */
+
 /* Retorna o tempo atual em ms */
 static uint32_t now_ms(void)
 {
@@ -35,15 +40,15 @@ static uint32_t now_ms(void)
 /* Leitura do pino ULT (ativo em LOW)  */
 static bool is_drv_fault_active(void)
 {
-    return (gpio_get_level(PIN_MOTOR_ULT) == 0);
+    return motor_hbridge_is_fault();
 }
 
 /* Função para caso de falha */
 static void enter_fault(sys_ipc_t *ipc, fault_code_t code, const char *msg)
 {
     xSemaphoreTake(ipc->m_status, portMAX_DELAY);
-    if (g_shared_status.state != SYS_FAULT) {               /* Evita log repetido se a falha ja estiver ativa */
-        g_shared_status.state        = SYS_FAULT;           /* Dados da falha */
+    if (g_shared_status.state != SYS_FAULT || g_shared_status.fault_code != (uint32_t)code) { /* Evita log repetido se a falha ja estiver ativa */
+        g_shared_status.state        = SYS_FAULT;       /* Dados da falha */
         g_shared_status.fault_code   = (uint32_t)code;
         g_shared_status.timestamp_ms = now_ms();
         strncpy(g_shared_status.fault_msg, msg, sizeof(g_shared_status.fault_msg) - 1);
@@ -55,6 +60,7 @@ static void enter_fault(sys_ipc_t *ipc, fault_code_t code, const char *msg)
     xEventGroupClearBits(ipc->evt_system, EVT_START | EVT_ENC_FAULT);       /* Limpa bit  */
     xEventGroupSetBits(ipc->evt_system, EVT_STOP);                          /* Define bit */
 }
+
 
 /* Função para definir o estado do sistema */
 static void set_state(sys_ipc_t *ipc, sys_state_t next_state)
@@ -112,11 +118,12 @@ static void process_cmd(sys_ipc_t *ipc, const control_cmd_t *cmd)
 
         case CMD_RESET_FAULT:
             if (state == SYS_FAULT) {       /* Comando para resetar falha */
-                if (is_drv_fault_active()) {
+                if (motor_hbridge_is_fault_pin_low()) {
                     ESP_LOGW(TAG, "Reset negado: pino ULT (DRV8833) ainda em falha!");
                 } else {
+                    motor_hbridge_clear_fault_latch();      /* Limpa o latch de falha */
                     xEventGroupClearBits(ipc->evt_system, EVT_ENC_FAULT);
-                    set_state(ipc, SYS_IDLE);   /* Parado */
+                    set_state(ipc, SYS_IDLE);
                 }
             }
             break;
@@ -166,8 +173,11 @@ void task_supervisor(void *pvParameters)
     uint8_t pot_div    = 0;
     uint8_t fault_div  = 0;
     bool    fault_led  = false;
+    uint32_t link_lost_ms  = 0;     /* Para perda de link */
+    uint32_t hb_silence_ms = 0;     /* Para verificação de heartbeat */
 
-    /* Transicao inicial: INIT -> IDLE ou FAULT se fonte do motor estiver desligada) */
+
+    /* Transicao inicial: INIT -> IDLE ou FAULT se fonte do motor estiver desligada */
     local_ui_set_direction_leds(0);
     if (is_drv_fault_active()) {
         enter_fault(ipc, FAULT_DRV_OVERCURRENT, "DRV8833 ULT/UVLO");
@@ -180,9 +190,56 @@ void task_supervisor(void *pvParameters)
 
         /* 1. Monitor de Seguranca - maxima prioridade dentro do supervisor */
         if (is_drv_fault_active()) {
-            enter_fault(ipc, FAULT_DRV_OVERCURRENT, "DRV8833 ULT/UVLO");        /* Falha de sobrecorrente*/
+            enter_fault(ipc, FAULT_DRV_OVERCURRENT, "DRV8833 ULT/UVLO");        /* Falha de tensão */
         } else if ((xEventGroupGetBits(ipc->evt_system) & EVT_ENC_FAULT) != 0) {
             enter_fault(ipc, FAULT_ENC_TIMEOUT, "ENCODER/STALL");               /* Falha no encoder/ stall */
+        }
+        /* 1.1. Monitor de perda de comunicacao remota  */
+        sys_state_t cur_state = get_state(ipc);
+        xSemaphoreTake(ipc->m_params, portMAX_DELAY);
+        ctrl_mode_t cur_mode = g_shared_params.mode;
+        xSemaphoreGive(ipc->m_params);
+
+        EventBits_t net_bits = xEventGroupGetBits(ipc->evt_system);
+        if ((net_bits & EVT_WEB_ALIVE) != 0) {
+            xEventGroupClearBits(ipc->evt_system, EVT_WEB_ALIVE);       /* Limpa o bit de heartbeat */
+            hb_silence_ms = 0;
+        }
+
+        if (cur_state == SYS_RUNNING && cur_mode == CTRL_MODE_REMOTE) {
+            bool comm_fault = false;
+            bool link_ok = ((net_bits & (EVT_WIFI_OK | EVT_MQTT_OK)) == /* Verifica se ambos os bits estão setados */
+                            (EVT_WIFI_OK | EVT_MQTT_OK));
+
+            if (!link_ok) {                                     /* Lógica para perda de link */
+                link_lost_ms += SUPERVISOR_PERIOD_MS;
+                if (link_lost_ms >= COMM_LINK_TIMEOUT_MS) {
+                    enter_fault(ipc, FAULT_WEB_TIMEOUT, "PERDA WIFI/MQTT");
+                    comm_fault = true;
+                }
+            } else {
+                link_lost_ms = 0;
+            }
+    /* Está definido com #, caso a variavel seja 0 esse trecho não será compilado */
+    #if SUPERVISOR_ENABLE_HB_CHECK
+            if (!comm_fault) {
+                hb_silence_ms += SUPERVISOR_PERIOD_MS;
+                if (hb_silence_ms >= COMM_HB_TIMEOUT_MS) {
+                    enter_fault(ipc, FAULT_WEB_TIMEOUT, "TIMEOUT SCADA");
+                    comm_fault = true;
+                }
+            }
+    #else
+            (void)hb_silence_ms;
+    #endif
+            /* Lógica para falha de comunicação */
+            if (comm_fault) {
+                link_lost_ms  = 0;
+                hb_silence_ms = 0;
+            }
+        } else {
+            link_lost_ms  = 0;
+            hb_silence_ms = 0;
         }
 
         /* 2. Leitura dos botoes locais (SH e SAH ) */

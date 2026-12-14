@@ -10,6 +10,6 @@
 #define SUPERVISOR_H        /* Definição de cabecalho */
 
 /* Tarefa responsavel pela FSM, seguranca, arbitragem Local/Remoto, leitura da interface local e LEDs */
-void task_supervisor(void *pvParameters); /*pvParameters Ponteiro para sys_ipc_t inicializado no app_main */
+void task_supervisor(void *pvParameters);   /*pvParameters Ponteiro para sys_ipc_t inicializado no app_main */
 
 #endif /* SUPERVISOR_H */

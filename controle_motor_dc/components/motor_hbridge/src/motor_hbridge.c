@@ -1,8 +1,8 @@
 /* Execução do driver da Ponte-H DRV8833 para controle de motor CC
  * 
  * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-05
- * Versão: 1.0
+ * Data: 2026-12-13
+ * Versão: 1.1
 */
 
 #include "motor_hbridge.h"      /* Declaração das funções do driver */
@@ -11,12 +11,23 @@
 #include "driver/gpio.h"        /* Funções de controle do GPIO */
 #include "driver/ledc.h"        /* Funções de controle do LEDC */
 #include "esp_log.h"            /* Funções de logging */
+#include "esp_attr.h"           /* Funções de atributos de função */
 
 static const char *TAG = "MOTOR_HBRIDGE";
 
 /* Variáveis privadas do driver */
 static bool  s_initialized = false;
 static float s_volt_scale  = 1.0f; /* Fator V_nominal / V_fonte (6.0 / 8.4 = 0.714) */
+static volatile bool s_ult_latched = false;
+
+/* Handler da interrupção do pino ULT */
+static void IRAM_ATTR ult_fault_isr(void *arg)      
+{
+    (void)arg;
+    if (gpio_get_level(PIN_MOTOR_ULT) == 0) {
+        s_ult_latched = true;
+    }
+}
 
 /* Aplica ambos os canais garantindo que nunca fiquem os dois ativos juntos */
 static esp_err_t apply_raw_duty(uint32_t duty_in1, uint32_t duty_in2)
@@ -85,16 +96,24 @@ esp_err_t motor_hbridge_init(void)
     err = ledc_channel_config(&ch_in2);
     if (err != ESP_OK) return err;
 
-    /* 5. Pino ULT (GPIO 23) como entrada com pull-up interno */
+    /* 5. Configura pino ULT (GPIO 23) com pull-up e interrupcao na borda de descida */
     gpio_config_t fault_cfg = {
         .pin_bit_mask = (1ULL << PIN_MOTOR_ULT),
         .mode         = GPIO_MODE_INPUT,
         .pull_up_en   = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,      /* Pino lido apenas por software, mudar na fase 3 para negedge */
+        .intr_type    = GPIO_INTR_NEGEDGE,
     };
     err = gpio_config(&fault_cfg);
     if (err != ESP_OK) return err;
+
+    err = gpio_install_isr_service(0);          
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+
+    err = gpio_isr_handler_add(PIN_MOTOR_ULT, ult_fault_isr, NULL);     
+    if (err != ESP_OK) return err;
+
+    s_ult_latched = (gpio_get_level(PIN_MOTOR_ULT) == 0);       /* Inicializa o latch de falha */
 
     s_initialized = true;
     ESP_LOGI(TAG, "DRV8833 iniciado (IN1=GPIO%d, IN2=GPIO%d, ULT=GPIO%d) | Escala %.1fV->%.1fV (Duty max=%.1f%%)",
@@ -137,19 +156,31 @@ esp_err_t motor_hbridge_set_output(float power_pct, int8_t dir)
     }
 }
 
-esp_err_t motor_hbridge_stop(void)
+esp_err_t motor_hbridge_stop(void)     
 {
-    if (!s_initialized) {
+    if (!s_initialized) {               
         return ESP_ERR_INVALID_STATE;
     }
     return apply_raw_duty(0, 0);
 }
 
-bool motor_hbridge_is_fault(void)
+bool motor_hbridge_is_fault_pin_low(void)       /* Verifica se o pino ULT está em nível baixo */
 {
     if (!s_initialized) {
         return false;
     }
-    /* Pino ULT é ativo em nivel LOW (0) */
     return (gpio_get_level(PIN_MOTOR_ULT) == 0);
+}
+
+bool motor_hbridge_is_fault(void)       /* Verifica se há falha no motor */
+{
+    if (!s_initialized) {
+        return false;
+    }
+    return s_ult_latched || (gpio_get_level(PIN_MOTOR_ULT) == 0);
+}
+
+void motor_hbridge_clear_fault_latch(void)      /* Limpa o latch de falha */
+{
+    s_ult_latched = false;
 }

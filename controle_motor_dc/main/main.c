@@ -21,6 +21,13 @@
 #include "display_oled.h"
 #include "control_loop.h"
 #include "supervisor.h"
+#include "nvs_flash.h"
+#include "wifi_manager.h"
+#include "app_mqtt.h" 
+
+/* Substitua pelos dados da sua rede Wi-Fi 2.4 GHz */
+#define WIFI_SSID       "" /* Colocar SSID da rede */
+#define WIFI_PASS       "" /* Colocar senha da rede */
 
 static const char *TAG = "MAIN_FASE3";
 
@@ -42,9 +49,7 @@ static void task_display(void *pvParameters)
         /* Bloco 3.1: drena q_telemetry para manter a amostra mais recente.
          * (No Bloco 3.2, task_comm consumira q_telemetry e atualizara um snapshot.) */
         telemetry_sample_t rx;
-        while (xQueueReceive(ipc->q_telemetry, &rx, 0) == pdTRUE) {
-            latest = rx;
-        }
+        app_mqtt_get_latest_telemetry(&latest);
 
         sys_status_t status;
         xSemaphoreTake(ipc->m_status, portMAX_DELAY);
@@ -81,6 +86,14 @@ static void task_display(void *pvParameters)
 void app_main(void)
 {
     ESP_LOGI(TAG, "=== Fase 3 (Bloco 3.1): FreeRTOS + FSM + PID + Seguranca ===");
+    
+    /* 0. NVS obrigatoria para o driver Wi-Fi do ESP32 */
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_err);
 
     /* 1. Inicializa estado e parametros globais protegidos */
     params_load_defaults(&g_shared_params);
@@ -114,11 +127,14 @@ void app_main(void)
 
     /* 4. Cria as tarefas respeitando prioridades e separacao por nucleo */
     xTaskCreatePinnedToCore(task_control,    "task_control",    TASK_CONTROL_STACK,
-                            &s_ipc, TASK_CONTROL_PRIO,    NULL, 1); /* Core 1: tempo real */
+                            &s_ipc, TASK_CONTROL_PRIO,    &s_ipc.h_task_control, 1); /* Core 1: tempo real */
     xTaskCreatePinnedToCore(task_supervisor, "task_supervisor", TASK_SUPERVISOR_STACK,
                             &s_ipc, TASK_SUPERVISOR_PRIO, NULL, 0); /* Core 0: supervisao */
     xTaskCreatePinnedToCore(task_display,    "task_display",    TASK_DISPLAY_STACK,
                             &s_ipc, TASK_DISPLAY_PRIO,    NULL, 0); /* Core 0: OLED */
+    ESP_ERROR_CHECK(wifi_manager_init(&s_ipc, WIFI_SSID, WIFI_PASS));
+    xTaskCreatePinnedToCore(task_comm, "task_comm", TASK_COMM_STACK,
+                            &s_ipc, TASK_COMM_PRIO, NULL, 0); /* Core 0: rede/MQTT */
 
     ESP_LOGI(TAG, "Tarefas FreeRTOS iniciadas. Aguardando comando SH/SAH.");
 }
