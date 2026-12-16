@@ -26,8 +26,8 @@
 #include "app_mqtt.h" 
 
 /* Substitua pelos dados da sua rede Wi-Fi 2.4 GHz */
-#define WIFI_SSID       "" /* Colocar SSID da rede */
-#define WIFI_PASS       "" /* Colocar senha da rede */
+#define WIFI_SSID       "CICERA--2G" /* Colocar SSID da rede */
+#define WIFI_PASS       "09016397cd" /* Colocar senha da rede */
 
 static const char *TAG = "MAIN_FASE3";
 

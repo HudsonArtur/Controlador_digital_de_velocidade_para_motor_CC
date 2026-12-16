@@ -80,6 +80,9 @@ typedef struct {
     uint32_t    fault_code;
     char        fault_msg[64];
     uint32_t    timestamp_ms;
+    bool        comm_warn;         /* true = perda de enlace durante a operacao */
+    bool        comm_fault_enable; /* false = so sinaliza; true = para o motor */
+    uint32_t    mqtt_drop_count;   /* Total de desconexoes do broker desde o boot */
 } sys_status_t;
 
 /* Tipos de comando enviados via q_cmd */
@@ -90,7 +93,9 @@ typedef enum {
     CMD_SET_SETPOINT,
     CMD_SET_GAINS,
     CMD_SET_DIRECTION,
-    CMD_SET_MODE
+    CMD_SET_MODE,
+    CMD_SET_COMM_TRIP,
+    CMD_ACK_COMM_WARN
 } cmd_type_t;
 
 typedef struct {
@@ -101,6 +106,7 @@ typedef struct {
     float      kd;
     bool       direction_fwd;
     ctrl_mode_t mode;
+    bool       comm_fault_enable;
 } control_cmd_t;
 
 typedef struct {

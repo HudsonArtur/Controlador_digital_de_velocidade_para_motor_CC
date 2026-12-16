@@ -10,6 +10,7 @@
 #define APP_MQTT_BROKER_URI     "mqtt://test.mosquitto.org:1883"
 #define APP_MQTT_TOPIC_TEL      "ele0629_m06_9470b4/telemetry"
 #define APP_MQTT_TOPIC_CMD      "ele0629_m06_9470b4/cmd"
+#define APP_MQTT_TOPIC_STATUS   "ele0629_m06_9470b4/status"
 
 /**
  * @brief Tarefa FreeRTOS de comunicacao (Core 0): consome q_telemetry,

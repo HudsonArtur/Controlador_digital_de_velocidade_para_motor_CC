@@ -29,7 +29,8 @@ static const char *TAG = "SUPERVISOR";
 /* Timeout de seguranca por perda de comunicacao remota  */
 #define COMM_LINK_TIMEOUT_MS        5000U   /* 5 s sem Wi-Fi ou MQTT em modo remoto */
 #define COMM_HB_TIMEOUT_MS          10000U  /* 10 s sem comando ou {"hb":1} do Scada */
-#define SUPERVISOR_ENABLE_HB_CHECK  1       /* 1 = vigia enlace + heartbeat; 0 = apenas enlace */
+#define SUPERVISOR_ENABLE_HB_CHECK  0       /* 1 = vigia enlace + heartbeat; 0 = apenas enlace, instavel em broker público */
+#define SUPERVISOR_DEFAULT_COMM_TRIP  0     /* 0 =  sinaliza; 1 = para o motor em perda de comunicação */
 
 /* Retorna o tempo atual em ms */
 static uint32_t now_ms(void)
@@ -158,6 +159,21 @@ static void process_cmd(sys_ipc_t *ipc, const control_cmd_t *cmd)
             xSemaphoreGive(ipc->m_params);
             break;
 
+        case CMD_SET_COMM_TRIP:
+            xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+            g_shared_status.comm_fault_enable = cmd->comm_fault_enable;
+            xSemaphoreGive(ipc->m_status);
+            ESP_LOGI(TAG, "Parada por perda de rede (comm_trip): %s",
+                     cmd->comm_fault_enable ? "ATIVADA" : "DESATIVADA (apenas aviso)");
+            break;
+
+        case CMD_ACK_COMM_WARN:
+            xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+            g_shared_status.comm_warn = false;
+            xSemaphoreGive(ipc->m_status);
+            ESP_LOGI(TAG, "Aviso de comunicacao (comm_warn) reconhecido e limpo");
+            break;
+
         default:
             break;
     }
@@ -174,6 +190,7 @@ void task_supervisor(void *pvParameters)
     uint8_t fault_div  = 0;
     bool    fault_led  = false;
     uint32_t link_lost_ms  = 0;     /* Para perda de link */
+    bool link_ever_ok = false;      /* Para detectar primeira perda de link */
     uint32_t hb_silence_ms = 0;     /* Para verificação de heartbeat */
 
 
@@ -185,6 +202,10 @@ void task_supervisor(void *pvParameters)
         set_state(ipc, SYS_IDLE);   /* Parado */
     }
 
+    xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+    g_shared_status.comm_fault_enable = (SUPERVISOR_DEFAULT_COMM_TRIP != 0);
+    xSemaphoreGive(ipc->m_status);
+
     while (1) {
         vTaskDelayUntil(&last_wake, period);
 
@@ -194,53 +215,62 @@ void task_supervisor(void *pvParameters)
         } else if ((xEventGroupGetBits(ipc->evt_system) & EVT_ENC_FAULT) != 0) {
             enter_fault(ipc, FAULT_ENC_TIMEOUT, "ENCODER/STALL");               /* Falha no encoder/ stall */
         }
-        /* 1.1. Monitor de perda de comunicacao remota  */
+        /* 1.1. Monitor de perda de comunicacao remota */
         sys_state_t cur_state = get_state(ipc);
         xSemaphoreTake(ipc->m_params, portMAX_DELAY);
         ctrl_mode_t cur_mode = g_shared_params.mode;
         xSemaphoreGive(ipc->m_params);
 
+        xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+        bool comm_trip = g_shared_status.comm_fault_enable;
+        xSemaphoreGive(ipc->m_status);
+
         EventBits_t net_bits = xEventGroupGetBits(ipc->evt_system);
         if ((net_bits & EVT_WEB_ALIVE) != 0) {
-            xEventGroupClearBits(ipc->evt_system, EVT_WEB_ALIVE);       /* Limpa o bit de heartbeat */
+            xEventGroupClearBits(ipc->evt_system, EVT_WEB_ALIVE);
             hb_silence_ms = 0;
         }
 
-        if (cur_state == SYS_RUNNING && cur_mode == CTRL_MODE_REMOTE) {
-            bool comm_fault = false;
-            bool link_ok = ((net_bits & (EVT_WIFI_OK | EVT_MQTT_OK)) == /* Verifica se ambos os bits estão setados */
-                            (EVT_WIFI_OK | EVT_MQTT_OK));
-
-            if (!link_ok) {                                     /* Lógica para perda de link */
+        bool link_ok = ((net_bits & (EVT_WIFI_OK | EVT_MQTT_OK)) ==
+                        (EVT_WIFI_OK | EVT_MQTT_OK));
+        if (link_ok) {
+            link_ever_ok = true;
+            link_lost_ms = 0;
+        } else if (link_ever_ok) {
+            if (link_lost_ms < COMM_LINK_TIMEOUT_MS) {
                 link_lost_ms += SUPERVISOR_PERIOD_MS;
-                if (link_lost_ms >= COMM_LINK_TIMEOUT_MS) {
+            }
+            if (link_lost_ms >= COMM_LINK_TIMEOUT_MS) {
+                xSemaphoreTake(ipc->m_status, portMAX_DELAY);
+                if (!g_shared_status.comm_warn) {
+                    g_shared_status.comm_warn = true;
+                    ESP_LOGW(TAG, "Perda de Wi-Fi/MQTT detectada (comm_trip=%d)",
+                             (int)comm_trip);
+                }
+                xSemaphoreGive(ipc->m_status);
+
+                if (comm_trip && cur_state == SYS_RUNNING &&
+                    cur_mode == CTRL_MODE_REMOTE) {
                     enter_fault(ipc, FAULT_WEB_TIMEOUT, "PERDA WIFI/MQTT");
-                    comm_fault = true;
-                }
-            } else {
-                link_lost_ms = 0;
-            }
-    /* Está definido com #, caso a variavel seja 0 esse trecho não será compilado */
-    #if SUPERVISOR_ENABLE_HB_CHECK
-            if (!comm_fault) {
-                hb_silence_ms += SUPERVISOR_PERIOD_MS;
-                if (hb_silence_ms >= COMM_HB_TIMEOUT_MS) {
-                    enter_fault(ipc, FAULT_WEB_TIMEOUT, "TIMEOUT SCADA");
-                    comm_fault = true;
+                    hb_silence_ms = 0;
                 }
             }
-    #else
-            (void)hb_silence_ms;
-    #endif
-            /* Lógica para falha de comunicação */
-            if (comm_fault) {
-                link_lost_ms  = 0;
+        }
+
+        /* O heartbeat so participa da parada quando habilitado. */
+#if SUPERVISOR_ENABLE_HB_CHECK
+        if (comm_trip && cur_state == SYS_RUNNING && cur_mode == CTRL_MODE_REMOTE) {
+            hb_silence_ms += SUPERVISOR_PERIOD_MS;
+            if (hb_silence_ms >= COMM_HB_TIMEOUT_MS) {
+                enter_fault(ipc, FAULT_WEB_TIMEOUT, "TIMEOUT SCADA");
                 hb_silence_ms = 0;
             }
         } else {
-            link_lost_ms  = 0;
             hb_silence_ms = 0;
         }
+#else
+        (void)hb_silence_ms;
+#endif
 
         /* 2. Leitura dos botoes locais (SH e SAH ) */
         local_btn_event_t btn = local_ui_poll_buttons();

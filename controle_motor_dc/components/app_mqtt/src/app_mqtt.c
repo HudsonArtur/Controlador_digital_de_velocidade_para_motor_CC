@@ -28,6 +28,7 @@ static esp_mqtt_client_handle_t s_client        = NULL;
 static SemaphoreHandle_t       s_m_latest       = NULL;
 static telemetry_sample_t      s_latest_sample  = {0};
 static bool                    s_has_sample     = false;
+static bool s_mqtt_ever_connected = false;
 
 static void push_remote_cmd(const control_cmd_t *cmd)
 {
@@ -72,6 +73,9 @@ static void handle_cmd_json(const char *data, int len)
         } else if (strcmp(j_cmd->valuestring, "reset") == 0) {
             control_cmd_t c = { .type = CMD_RESET_FAULT };
             push_remote_cmd(&c);
+        } else if (strcmp(j_cmd->valuestring, "ack_comm") == 0) {
+            control_cmd_t c = { .type = CMD_ACK_COMM_WARN };
+            push_remote_cmd(&c);
         }
     }
 
@@ -112,6 +116,16 @@ static void handle_cmd_json(const char *data, int len)
         };
         push_remote_cmd(&c);
     }
+    cJSON *j_trip = cJSON_GetObjectItem(root, "comm_trip");
+    if (cJSON_IsBool(j_trip) || cJSON_IsNumber(j_trip)) {
+        control_cmd_t c = {
+            .type              = CMD_SET_COMM_TRIP,
+            .comm_fault_enable = cJSON_IsBool(j_trip)
+                                ? cJSON_IsTrue(j_trip)
+                                : (j_trip->valueint != 0),
+        };
+        push_remote_cmd(&c);
+    }
 
     cJSON_Delete(root);
 }
@@ -125,14 +139,22 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
 
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED:
-            ESP_LOGI(TAG, "Conectado ao broker MQTT (%s)", APP_MQTT_BROKER_URI);
+            s_mqtt_ever_connected = true;
             xEventGroupSetBits(s_ipc->evt_system, EVT_MQTT_OK);
-            esp_mqtt_client_subscribe_single(event->client, APP_MQTT_TOPIC_CMD, 0);
+            esp_mqtt_client_subscribe(event->client, APP_MQTT_TOPIC_CMD, 1);
+            esp_mqtt_client_publish(event->client, APP_MQTT_TOPIC_STATUS, "ONLINE", 0, 1, 1);
+            ESP_LOGI(TAG, "Conectado ao broker MQTT (%s)", APP_MQTT_BROKER_URI);
             break;
 
         case MQTT_EVENT_DISCONNECTED:
-            ESP_LOGW(TAG, "Desconectado do broker MQTT");
             xEventGroupClearBits(s_ipc->evt_system, EVT_MQTT_OK);
+            if (s_mqtt_ever_connected && s_ipc && s_ipc->m_status) {
+                if (xSemaphoreTake(s_ipc->m_status, pdMS_TO_TICKS(50)) == pdTRUE) {
+                    g_shared_status.mqtt_drop_count++;
+                    xSemaphoreGive(s_ipc->m_status);
+                }
+            }
+            ESP_LOGW(TAG, "Desconectado do broker MQTT");
             break;
 
         case MQTT_EVENT_DATA:
@@ -178,6 +200,9 @@ typedef struct {
     int         ult;
     uint32_t    fault_code;
     int         ntp_ok;     /* Sincronização de data e hora */
+    bool        comm_warn;
+    bool        comm_trip;
+    uint32_t    mqtt_drops;
 } idle_pub_cache_t;
 
 static int get_wifi_rssi(void)
@@ -265,7 +290,8 @@ static bool publish_telemetry_json(const telemetry_sample_t *sample, int qos)
                      "\"jitter_us\":%ld,\"heap\":%lu,\"heap_min\":%lu,"
                      "\"stack_ctrl\":%lu,\"stack_comm\":%lu,"
                      "\"rst\":\"%s\",\"ntp_ok\":%d,\"dt\":\"%s\","
-                     "\"rssi\":%d,\"ts_ms\":%lu}",
+                     "\"rssi\":%d,\"ts_ms\":%lu,\"comm_warn\":%d,"
+                     "\"mqtt_drops\":%lu,\"comm_trip\":%d}",
                      sample->rpm_measured, sample->rpm_setpoint, rpm_err,
                      sample->pid_output_pct, (int)sample->direction,
                      params.kp, params.ki, params.kd,
@@ -273,9 +299,11 @@ static bool publish_telemetry_json(const telemetry_sample_t *sample, int qos)
                      (unsigned long)status.fault_code, fault_str,
                      (long)sample->loop_jitter_us, heap_free, heap_min,
                      stack_ctrl, stack_comm,
-                     rst_str, ntp_ok, dt_str,
-                     get_wifi_rssi(),
-                     (unsigned long)sample->timestamp_ms);
+                     rst_str, ntp_ok, dt_str, get_wifi_rssi(),
+                     (unsigned long)sample->timestamp_ms,
+                     status.comm_warn ? 1 : 0,
+                     (unsigned long)status.mqtt_drop_count,
+                     status.comm_fault_enable ? 1 : 0);
                      /* Colocar esp_littlefs_info("littlefs", &total, &used) na fase 4, ao montar o littlefs */
 
     if (n <= 0 || n >= (int)sizeof(payload)) {
@@ -303,8 +331,12 @@ void task_comm(void *pvParameters)
                 .broker.address.uri           = APP_MQTT_BROKER_URI,
                 .network.timeout_ms           = 5000,
                 .network.reconnect_timeout_ms = 2000,
-                .session.keepalive            = 30,
-            };
+                .session.keepalive            = 15,
+                .session.last_will.topic      = APP_MQTT_TOPIC_STATUS,
+                .session.last_will.msg        = "OFFLINE",
+                .session.last_will.qos        = 1,
+                .session.last_will.retain     = 1,
+};
             s_client = esp_mqtt_client_init(&mqtt_cfg);
             if (s_client != NULL) {
                 esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
@@ -358,6 +390,9 @@ void task_comm(void *pvParameters)
                                (cache.ult != ult_now) ||
                                (cache.fault_code != status.fault_code) ||
                                (cache.ntp_ok != ntp_now) ||
+                               (cache.comm_warn != status.comm_warn) ||
+                               (cache.comm_trip != status.comm_fault_enable) ||
+                               (cache.mqtt_drops != status.mqtt_drop_count) ||
                                (fabsf(cache.sp - params.setpoint_rpm) > 0.2f) ||
                                (fabsf(cache.kp - params.kp) > 0.001f) ||
                                (fabsf(cache.ki - params.ki) > 0.001f) ||
@@ -393,7 +428,10 @@ void task_comm(void *pvParameters)
                         cache.kd         = params.kd;
                         cache.ult        = ult_now;
                         cache.fault_code = status.fault_code;
-                        cache.ntp_ok = ntp_now;
+                        cache.ntp_ok     = ntp_now;
+                        cache.comm_warn  = status.comm_warn;
+                        cache.comm_trip  = status.comm_fault_enable;
+                        cache.mqtt_drops = status.mqtt_drop_count;
                         decimation       = 0;
                     } else {
                         ESP_LOGW(TAG, "Falha ao publicar %s; nova tentativa em 100 ms",
