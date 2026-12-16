@@ -17,8 +17,8 @@
 static const char *TAG = "LOCAL_UI";
 
 /* Filtragem do ADC e debounce dos botoes */
-#define POT_OVERSAMPLING        16      /* 16 leituras por ciclo, media, evitar ruído */
-#define POT_HYSTERESIS_RAW      25      /* Uma nova leitura precisa mudar 25 unidades para ser considerada válida */
+#define POT_OVERSAMPLING        64      /* 64 leituras por ciclo, media, evitar ruído */
+#define POT_HYSTERESIS_RAW      45      /* Uma nova leitura precisa mudar 45 unidades para ser considerada válida */
 #define POT_SNAP_LOW_RAW        30      /* Abaixo do valor fixa em 0 */
 #define POT_SNAP_HIGH_RAW       4065    /* Acima do valor fixa em 4095 */
 #define BTN_DEBOUNCE_US         50000LL /* 50 ms de debounce, LL = long long */
