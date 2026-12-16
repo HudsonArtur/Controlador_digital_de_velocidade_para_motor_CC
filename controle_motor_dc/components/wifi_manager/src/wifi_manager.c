@@ -3,32 +3,14 @@
 #include "wifi_manager.h"
 
 #include <string.h>
-#include <stdlib.h>
-#include <time.h>
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
-#include "esp_sntp.h"
 #include "esp_wifi.h"
+#include "time_sync.h"
 
 static const char *TAG = "WIFI_MANAGER";
 static sys_ipc_t  *s_ipc = NULL;
-static bool        s_sntp_started = false;
-
-static void start_sntp_once(void)
-{
-    if (s_sntp_started) {
-        return;
-    }
-    setenv("TZ", "BRT3", 1);
-    tzset();
-
-    esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");
-    esp_sntp_init();
-    s_sntp_started = true;
-    ESP_LOGI(TAG, "SNTP iniciado (pool.ntp.org, TZ=BRT3)");
-}
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
@@ -49,7 +31,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         if (s_ipc && s_ipc->evt_system) {
             xEventGroupSetBits(s_ipc->evt_system, EVT_WIFI_OK);
         }
-        start_sntp_once();
+        time_sync_init();
     }
 }
 
@@ -89,8 +71,6 @@ esp_err_t wifi_manager_init(sys_ipc_t *ipc, const char *ssid, const char *passwo
 
     err = esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
     if (err != ESP_OK) return err;
-
-    return esp_wifi_start();
 
     err = esp_wifi_start();
     if (err != ESP_OK) return err;

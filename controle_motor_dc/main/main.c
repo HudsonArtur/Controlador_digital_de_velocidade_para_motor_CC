@@ -24,6 +24,7 @@
 #include "nvs_flash.h"
 #include "wifi_manager.h"
 #include "app_mqtt.h" 
+#include "storage.h"
 
 /* Substitua pelos dados da sua rede Wi-Fi 2.4 GHz */
 #define WIFI_SSID       "CICERA--2G" /* Colocar SSID da rede */
@@ -95,11 +96,23 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_err);
 
+    ESP_ERROR_CHECK(storage_init());
+
     /* 1. Inicializa estado e parametros globais protegidos */
     params_load_defaults(&g_shared_params);
     g_shared_params.setpoint_rpm  = 102.0f; /* 60% de 170 RPM para teste inicial */
     g_shared_params.direction_fwd = true;
     g_shared_params.mode          = CTRL_MODE_LOCAL;
+    control_params_t saved_params;
+    esp_err_t params_err = storage_load_params(&saved_params);
+    if (params_err == ESP_OK) {
+        saved_params.mode = CTRL_MODE_LOCAL;
+        g_shared_params = saved_params;
+        ESP_LOGI(TAG, "Saved control parameters restored");
+    } else if (params_err != ESP_ERR_NOT_FOUND) {
+        ESP_LOGE(TAG, "Saved parameters unavailable; using defaults: %s",
+                 esp_err_to_name(params_err));
+    }
     params_sanitize(&g_shared_params);
 
     memset(&g_shared_status, 0, sizeof(g_shared_status));
@@ -117,13 +130,14 @@ void app_main(void)
     s_ipc.evt_system  = xEventGroupCreate();
     s_ipc.q_telemetry = xQueueCreate(QUEUE_TELEMETRY_LEN, sizeof(telemetry_sample_t));
     s_ipc.q_cmd       = xQueueCreate(QUEUE_CMD_LEN, sizeof(control_cmd_t));
-    s_ipc.q_log       = NULL; /* Reservado para a Fase 4 (LittleFS) */
+    s_ipc.q_log       = xQueueCreate(QUEUE_LOG_LEN, sizeof(system_log_entry_t));
 
     configASSERT(s_ipc.m_params    != NULL);
     configASSERT(s_ipc.m_status    != NULL);
     configASSERT(s_ipc.evt_system  != NULL);
     configASSERT(s_ipc.q_telemetry != NULL);
     configASSERT(s_ipc.q_cmd       != NULL);
+    configASSERT(s_ipc.q_log       != NULL);
 
     /* 4. Cria as tarefas respeitando prioridades e separacao por nucleo */
     xTaskCreatePinnedToCore(task_control,    "task_control",    TASK_CONTROL_STACK,
@@ -132,6 +146,8 @@ void app_main(void)
                             &s_ipc, TASK_SUPERVISOR_PRIO, NULL, 0); /* Core 0: supervisao */
     xTaskCreatePinnedToCore(task_display,    "task_display",    TASK_DISPLAY_STACK,
                             &s_ipc, TASK_DISPLAY_PRIO,    NULL, 0); /* Core 0: OLED */
+    xTaskCreatePinnedToCore(task_storage, "task_storage", TASK_STORAGE_STACK,
+                            &s_ipc, TASK_STORAGE_PRIO, NULL, 0); /* Core 0: LittleFS/CSV */
     ESP_ERROR_CHECK(wifi_manager_init(&s_ipc, WIFI_SSID, WIFI_PASS));
     xTaskCreatePinnedToCore(task_comm, "task_comm", TASK_COMM_STACK,
                             &s_ipc, TASK_COMM_PRIO, NULL, 0); /* Core 0: rede/MQTT */

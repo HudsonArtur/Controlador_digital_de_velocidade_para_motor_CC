@@ -85,6 +85,13 @@ typedef struct {
     uint32_t    mqtt_drop_count;   /* Total de desconexoes do broker desde o boot */
 } sys_status_t;
 
+typedef struct {
+    uint32_t timestamp_ms;
+    sys_state_t state;
+    uint32_t fault_code;
+    char event[64];
+} system_log_entry_t;
+
 /* Tipos de comando enviados via q_cmd */
 typedef enum {
     CMD_START = 0,
