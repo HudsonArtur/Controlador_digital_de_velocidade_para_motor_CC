@@ -75,7 +75,7 @@ esp_err_t wifi_manager_init(sys_ipc_t *ipc, const char *ssid, const char *passwo
     err = esp_wifi_start();
     if (err != ESP_OK) return err;
 
-    return esp_wifi_set_ps(WIFI_PS_NONE);
+    return esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 }
 
 

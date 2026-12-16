@@ -21,10 +21,11 @@
 static const char *TAG = "APP_MQTT";
 
 /* Publica 1 a cada 10 ciclos de 10 ms -> 10 Hz (evita saturar broker/rede) */
-#define MQTT_TELEMETRY_DECIMATION   25   /* 25 x 10 ms = 250 ms (4 Hz) */
-#define MQTT_MAX_OUTBOX_BYTES       1024  /* Evita acumulo de fila se a rede atrasar */
+#define MQTT_TELEMETRY_DECIMATION   50      /* 50 x 10 ms = 500 ms (2 Hz) */
+#define MQTT_MAX_OUTBOX_BYTES       1024    /* Evita acumulo de fila se a rede atrasar */
 #define MQTT_LOG_CHUNK_SIZE         512U
 #define MQTT_LOG_ACK_TIMEOUT_MS     5000U
+#define TASK_CSV_STACK              4096U
 
 static sys_ipc_t              *s_ipc            = NULL;
 static esp_mqtt_client_handle_t s_client        = NULL;
@@ -544,39 +545,44 @@ void task_comm(void *pvParameters)
     configASSERT(s_puback_queue != NULL);
     configASSERT(s_log_request_queue != NULL);
     configASSERT(s_m_latest != NULL);
-    if (xTaskCreatePinnedToCore(task_csv_transfer, "task_csv", TASK_COMM_STACK,
+    if (xTaskCreatePinnedToCore(task_csv_transfer, "task_csv", TASK_CSV_STACK,
                                 NULL, TASK_COMM_PRIO - 1, NULL, 0) != pdPASS) {
         ESP_LOGE(TAG, "Could not create CSV transfer task");
         vTaskDelete(NULL);
     }
-
     uint8_t decimation = 0;
     idle_pub_cache_t cache = { .state = -1 }; /* -1 garante publicacao inicial */
 
+    bool mqtt_started = false;
     while (1) {
-        /* 1. Inicia o cliente MQTT assim que o Wi-Fi obtiver IP */
+    /* 1. Inicia/pausa o cliente MQTT conforme a disponibilidade real do Wi-Fi */
         EventBits_t bits = xEventGroupGetBits(s_ipc->evt_system);
-        if ((bits & EVT_WIFI_OK) && s_client == NULL) {
-            const esp_mqtt_client_config_t mqtt_cfg = {
-                .broker.address.uri           = APP_MQTT_BROKER_URI,
-                .network.timeout_ms           = 5000,
-                .network.reconnect_timeout_ms = 2000,
-                .session.keepalive            = 15,
-                .session.last_will.topic      = APP_MQTT_TOPIC_STATUS,
-                .session.last_will.msg        = "OFFLINE",
-                .session.last_will.qos        = 1,
-                .session.last_will.retain     = 1,
-};
-            s_client = esp_mqtt_client_init(&mqtt_cfg);
-            if (s_client != NULL) {
-                esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
-                esp_mqtt_client_start(s_client);
+        if ((bits & EVT_WIFI_OK) != 0) {
+            if (s_client == NULL) {
+                const esp_mqtt_client_config_t mqtt_cfg = {
+                    .broker.address.uri           = APP_MQTT_BROKER_URI,
+                    .network.timeout_ms           = 15000,
+                    .network.reconnect_timeout_ms = 5000,
+                    .session.keepalive            = 60,
+                    .session.last_will.topic      = APP_MQTT_TOPIC_STATUS,
+                    .session.last_will.msg        = "OFFLINE",
+                    .session.last_will.qos        = 1,
+                    .session.last_will.retain     = 1,
+                };
+                s_client = esp_mqtt_client_init(&mqtt_cfg);
+                if (s_client != NULL) {
+                    esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+                }
             }
-        }
-
-        /* Se o MQTT cair, rearma para republicar o estado atual ao reconectar */
-        if ((bits & EVT_MQTT_OK) == 0) {
-            cache.state = -1;
+            if (s_client != NULL && !mqtt_started) {
+                if (esp_mqtt_client_start(s_client) == ESP_OK) {
+                 mqtt_started = true;
+                }
+            }
+        } else if (s_client != NULL && mqtt_started) {
+            esp_mqtt_client_stop(s_client);
+            mqtt_started = false;
+            xEventGroupClearBits(s_ipc->evt_system, EVT_MQTT_OK);
         }
 
         /* 2. Consome q_telemetry (ativa apenas em SYS_RUNNING) */

@@ -20,7 +20,7 @@
 #define PARAMS_TEMP_PATH STORAGE_PATH "/control_params.tmp"
 #define LOG_PATH STORAGE_PATH "/system_log.csv"
 #define PARAMS_VERSION 1U
-#define PARAMS_SAVE_PERIOD_MS 100U
+#define PARAMS_SAVE_DEBOUNCE_MS 3000U  /* Gravação a cada 3s (3000 ms) para evitar jitter e desgaste no armazenamento */
 
 static const char *TAG = "storage";
 static SemaphoreHandle_t s_log_mutex;
@@ -325,12 +325,21 @@ void task_storage(void *pvParameters)
 {
     sys_ipc_t *ipc = pvParameters;
     control_params_t last_saved = {0};
+    control_params_t candidate  = {0};
     bool have_saved_params = false;
-    bool have_pending_log = false;
-    bool warned_unsynced = false;
+    bool dirty             = false;
+    bool have_pending_log  = false;
+    bool warned_unsynced   = false;
     system_log_entry_t pending_log;
-    TickType_t last_save = xTaskGetTickCount() -
-                           pdMS_TO_TICKS(PARAMS_SAVE_PERIOD_MS);
+    TickType_t last_change = xTaskGetTickCount();
+
+    /* Captura os parametros ja carregados no boot para evitar gravacao redundante */
+    if (xSemaphoreTake(ipc->m_params, pdMS_TO_TICKS(100)) == pdTRUE) {
+        last_saved = g_shared_params;
+        candidate  = g_shared_params;
+        have_saved_params = true;
+        xSemaphoreGive(ipc->m_params);
+    }
 
     while (true) {
         if (!have_pending_log && ipc->q_log != NULL) {
@@ -341,25 +350,31 @@ void task_storage(void *pvParameters)
         }
 
         TickType_t now = xTaskGetTickCount();
-        if ((now - last_save) >= pdMS_TO_TICKS(PARAMS_SAVE_PERIOD_MS)) {
-            control_params_t params;
-            if (xSemaphoreTake(ipc->m_params, pdMS_TO_TICKS(100)) == pdTRUE) {
-                params = g_shared_params;
-                xSemaphoreGive(ipc->m_params);
-                if (!have_saved_params || !params_equal(&params, &last_saved)) {
-                    esp_err_t err = storage_save_params(&params);
-                    if (err == ESP_OK) {
-                        last_saved = params;
-                        have_saved_params = true;
-                        ESP_LOGI(TAG, "Control parameters saved");
-                    } else {
-                        ESP_LOGE(TAG, "Saving parameters failed: %s", esp_err_to_name(err));
-                    }
-                }
-            } else {
-                ESP_LOGE(TAG, "Could not lock parameter mutex");
+        control_params_t params;
+        if (xSemaphoreTake(ipc->m_params, pdMS_TO_TICKS(100)) == pdTRUE) {
+            params = g_shared_params;
+            xSemaphoreGive(ipc->m_params);
+
+            if (!have_saved_params || !params_equal(&params, &candidate)) {
+                candidate   = params;
+                last_change = now;
+                dirty       = !have_saved_params || !params_equal(&candidate, &last_saved);
             }
-            last_save = now;
+
+            if (dirty && (now - last_change) >= pdMS_TO_TICKS(PARAMS_SAVE_DEBOUNCE_MS)) {
+                esp_err_t err = storage_save_params(&candidate);
+                if (err == ESP_OK) {
+                    last_saved        = candidate;
+                    have_saved_params = true;
+                    dirty             = false;
+                    ESP_LOGI(TAG, "Control parameters saved");
+                } else {
+                    ESP_LOGE(TAG, "Saving parameters failed: %s", esp_err_to_name(err));
+                    last_change = now; /* Evita loop imediato de erro a cada 100 ms */
+                }
+            }
+        } else {
+            ESP_LOGE(TAG, "Could not lock parameter mutex");
         }
 
         if (have_pending_log) {

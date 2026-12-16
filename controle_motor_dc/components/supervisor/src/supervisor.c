@@ -8,7 +8,6 @@
 */
 
 #include "supervisor.h"     /* Biblioteca de supervisão do sistema */
-
 #include <stdio.h>
 #include <string.h>         /* Funções de manipulação de strings */
 #include "esp_log.h"        /* Funções de logging */
@@ -30,7 +29,8 @@ static const char *TAG = "SUPERVISOR";
 /* Timeout de seguranca por perda de comunicacao remota  */
 #define COMM_LINK_TIMEOUT_MS        5000U   /* 5 s sem Wi-Fi ou MQTT em modo remoto */
 #define COMM_HB_TIMEOUT_MS          10000U  /* 10 s sem comando ou {"hb":1} do Scada */
-#define SUPERVISOR_DEFAULT_COMM_TRIP  1     /* Perda de enlace/heartbeat em modo remoto para o motor */
+#define SUPERVISOR_ENABLE_HB_CHECK  0       /* 1 = vigia enlace + heartbeat; 0 = apenas enlace, instavel em broker público */
+#define SUPERVISOR_DEFAULT_COMM_TRIP  0     /* 0 =  sinaliza; 1 = para o motor em perda de comunicação */
 
 /* Retorna o tempo atual em ms */
 static uint32_t now_ms(void)
@@ -66,16 +66,11 @@ static bool is_drv_fault_active(void)
 /* Função para caso de falha */
 static void enter_fault(sys_ipc_t *ipc, fault_code_t code, const char *msg)
 {
-    esp_err_t stop_err = motor_hbridge_stop();
-    if (stop_err != ESP_OK) {
-        ESP_LOGE(TAG, "Emergency motor stop failed: %s", esp_err_to_name(stop_err));
-    }
-
     bool changed = false;
     xSemaphoreTake(ipc->m_status, portMAX_DELAY);
-    if (g_shared_status.state != SYS_FAULT || g_shared_status.fault_code != (uint32_t)code) { /* Evita log repetido se a falha ja estiver ativa */
+    if (g_shared_status.state != SYS_FAULT || g_shared_status.fault_code != (uint32_t)code) {
         changed = true;
-        g_shared_status.state        = SYS_FAULT;       /* Dados da falha */
+        g_shared_status.state        = SYS_FAULT;
         g_shared_status.fault_code   = (uint32_t)code;
         g_shared_status.timestamp_ms = now_ms();
         strncpy(g_shared_status.fault_msg, msg, sizeof(g_shared_status.fault_msg) - 1);
@@ -95,10 +90,8 @@ static void enter_fault(sys_ipc_t *ipc, fault_code_t code, const char *msg)
 /* Função para definir o estado do sistema */
 static void set_state(sys_ipc_t *ipc, sys_state_t next_state)
 {
-    bool changed = false;
     xSemaphoreTake(ipc->m_status, portMAX_DELAY);
     if (g_shared_status.state != next_state) {
-        changed = true;
         ESP_LOGI(TAG, "FSM: %s -> %s",
                  sys_state_to_str(g_shared_status.state),
                  sys_state_to_str(next_state));
@@ -117,9 +110,6 @@ static void set_state(sys_ipc_t *ipc, sys_state_t next_state)
     } else {
         xEventGroupClearBits(ipc->evt_system, EVT_START);
         xEventGroupSetBits(ipc->evt_system, EVT_STOP);
-    }
-    if (changed) {
-        log_event(ipc, next_state, FAULT_NONE, "STATE_CHANGE");
     }
 }
 
@@ -179,7 +169,6 @@ static void process_cmd(sys_ipc_t *ipc, const control_cmd_t *cmd)
             xSemaphoreGive(ipc->m_params);
             ESP_LOGI(TAG, "Ganhos atualizados: Kp=%.2f Ki=%.2f Kd=%.3f",
                      cmd->kp, cmd->ki, cmd->kd);
-            log_event(ipc, get_state(ipc), FAULT_NONE, "GAINS_UPDATED");
             break;
 
         case CMD_SET_DIRECTION:         /* Comando para definir a direção */
@@ -283,18 +272,17 @@ void task_supervisor(void *pvParameters)
                              (int)comm_trip);
                 }
                 xSemaphoreGive(ipc->m_status);
-            }
-            if (comm_trip && cur_state == SYS_RUNNING &&
-                cur_mode == CTRL_MODE_REMOTE) {
-                xSemaphoreTake(ipc->m_status, portMAX_DELAY);
-                g_shared_status.comm_warn = true;
-                xSemaphoreGive(ipc->m_status);
-                enter_fault(ipc, FAULT_WEB_TIMEOUT, "PERDA WIFI/MQTT");
-                hb_silence_ms = 0;
+
+                if (comm_trip && cur_state == SYS_RUNNING &&
+                    cur_mode == CTRL_MODE_REMOTE) {
+                    enter_fault(ipc, FAULT_WEB_TIMEOUT, "PERDA WIFI/MQTT");
+                    link_lost_ms  = 0;
+                    hb_silence_ms = 0;
+                }
             }
         }
-
-        /* Em modo remoto, a falta de heartbeat tambem e uma falha de comunicacao. */
+/* Compilado apenas se a variável estiver habilitada */
+#if SUPERVISOR_ENABLE_HB_CHECK
         if (comm_trip && cur_state == SYS_RUNNING && cur_mode == CTRL_MODE_REMOTE) {
             if (hb_silence_ms < COMM_HB_TIMEOUT_MS) {
                 hb_silence_ms += SUPERVISOR_PERIOD_MS;
@@ -306,6 +294,9 @@ void task_supervisor(void *pvParameters)
         } else {
             hb_silence_ms = 0;
         }
+#else
+        (void)hb_silence_ms;
+#endif
 
         /* 2. Leitura dos botoes locais (SH e SAH ) */
         local_btn_event_t btn = local_ui_poll_buttons();
