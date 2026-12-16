@@ -11,6 +11,8 @@
 #define APP_MQTT_TOPIC_TEL      "ele0629_m06_9470b4/telemetry"
 #define APP_MQTT_TOPIC_CMD      "ele0629_m06_9470b4/cmd"
 #define APP_MQTT_TOPIC_STATUS   "ele0629_m06_9470b4/status"
+/* Send {"cmd":"get_log"} to CMD and reassemble start/chunk/end frames from this topic. */
+#define APP_MQTT_TOPIC_LOG      "ele0629_m06_9470b4/log/csv"
 
 /**
  * @brief Tarefa FreeRTOS de comunicacao (Core 0): consome q_telemetry,

@@ -1,5 +1,7 @@
 #include "storage.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +23,7 @@
 #define PARAMS_SAVE_PERIOD_MS 100U
 
 static const char *TAG = "storage";
+static SemaphoreHandle_t s_log_mutex;
 
 typedef struct {
     uint32_t version;
@@ -50,6 +53,14 @@ static bool params_equal(const control_params_t *a, const control_params_t *b)
 
 esp_err_t storage_init(void)
 {
+    if (s_log_mutex == NULL) {
+        s_log_mutex = xSemaphoreCreateMutex();
+        if (s_log_mutex == NULL) {
+            ESP_LOGE(TAG, "Could not create CSV log mutex");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     const esp_vfs_littlefs_conf_t config = {
         .base_path = STORAGE_PATH,
         .partition_label = STORAGE_PARTITION,
@@ -156,12 +167,8 @@ esp_err_t storage_save_params(const control_params_t *params)
     return ESP_OK;
 }
 
-esp_err_t storage_append_log(const system_log_entry_t *entry)
+static esp_err_t append_log_locked(const system_log_entry_t *entry)
 {
-    if (entry == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
     char timestamp[24];
     esp_err_t err = time_sync_format_utc(timestamp, sizeof(timestamp), NULL);
     if (err != ESP_OK) {
@@ -206,6 +213,112 @@ esp_err_t storage_append_log(const system_log_entry_t *entry)
         return ESP_FAIL;
     }
     return ESP_OK;
+}
+
+esp_err_t storage_append_log(const system_log_entry_t *entry)
+{
+    if (entry == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_log_mutex == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_log_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_FAIL;
+    }
+
+    esp_err_t err = append_log_locked(entry);
+    xSemaphoreGive(s_log_mutex);
+    return err;
+}
+
+esp_err_t storage_log_size(size_t *size_out)
+{
+    if (size_out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_log_mutex == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_log_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_FAIL;
+    }
+
+    FILE *file = fopen(LOG_PATH, "rb");
+    if (file == NULL) {
+        int file_errno = errno;
+        xSemaphoreGive(s_log_mutex);
+        if (file_errno == ENOENT) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        ESP_LOGE(TAG, "Could not open CSV log for reading");
+        return ESP_FAIL;
+    }
+
+    esp_err_t err = ESP_OK;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        err = ESP_FAIL;
+    } else {
+        long file_size = ftell(file);
+        if (file_size < 0) {
+            err = ESP_FAIL;
+        } else {
+            *size_out = (size_t)file_size;
+        }
+    }
+    if (fclose(file) != 0) {
+        err = ESP_FAIL;
+    }
+    xSemaphoreGive(s_log_mutex);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not determine CSV log size");
+    }
+    return err;
+}
+
+esp_err_t storage_read_log(size_t offset, void *buffer, size_t capacity,
+                           size_t *bytes_read)
+{
+    if ((buffer == NULL && capacity > 0) || bytes_read == NULL ||
+        offset > (size_t)LONG_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_log_mutex == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_log_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_FAIL;
+    }
+
+    FILE *file = fopen(LOG_PATH, "rb");
+    if (file == NULL) {
+        int file_errno = errno;
+        xSemaphoreGive(s_log_mutex);
+        if (file_errno == ENOENT) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        ESP_LOGE(TAG, "Could not open CSV log for reading");
+        return ESP_FAIL;
+    }
+
+    *bytes_read = 0;
+    esp_err_t err = ESP_OK;
+    if (fseek(file, (long)offset, SEEK_SET) != 0) {
+        err = ESP_FAIL;
+    } else if (capacity > 0) {
+        *bytes_read = fread(buffer, 1, capacity, file);
+        if (ferror(file)) {
+            err = ESP_FAIL;
+        }
+    }
+    if (fclose(file) != 0) {
+        err = ESP_FAIL;
+    }
+    xSemaphoreGive(s_log_mutex);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not read CSV log");
+    }
+    return err;
 }
 
 void task_storage(void *pvParameters)

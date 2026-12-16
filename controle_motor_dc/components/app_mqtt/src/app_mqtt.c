@@ -16,16 +16,23 @@
 #include "board_pins.h"
 #include "motor_hbridge.h"
 #include "params_manager.h"
+#include "storage.h"
 
 static const char *TAG = "APP_MQTT";
 
 /* Publica 1 a cada 10 ciclos de 10 ms -> 10 Hz (evita saturar broker/rede) */
 #define MQTT_TELEMETRY_DECIMATION   25   /* 25 x 10 ms = 250 ms (4 Hz) */
 #define MQTT_MAX_OUTBOX_BYTES       1024  /* Evita acumulo de fila se a rede atrasar */
+#define MQTT_LOG_CHUNK_SIZE         512U
+#define MQTT_LOG_ACK_TIMEOUT_MS     5000U
 
 static sys_ipc_t              *s_ipc            = NULL;
 static esp_mqtt_client_handle_t s_client        = NULL;
+static QueueHandle_t            s_puback_queue  = NULL;
+static QueueHandle_t            s_log_request_queue = NULL;
 static SemaphoreHandle_t       s_m_latest       = NULL;
+static portMUX_TYPE             s_log_transfer_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool                     s_log_transfer_active;
 static telemetry_sample_t      s_latest_sample  = {0};
 static bool                    s_has_sample     = false;
 static bool s_mqtt_ever_connected = false;
@@ -76,6 +83,12 @@ static void handle_cmd_json(const char *data, int len)
         } else if (strcmp(j_cmd->valuestring, "ack_comm") == 0) {
             control_cmd_t c = { .type = CMD_ACK_COMM_WARN };
             push_remote_cmd(&c);
+        } else if (strcmp(j_cmd->valuestring, "get_log") == 0) {
+            uint8_t request = 1;
+            if (s_log_request_queue == NULL ||
+                xQueueSend(s_log_request_queue, &request, 0) != pdTRUE) {
+                ESP_LOGW(TAG, "CSV export request queue full");
+            }
         }
     }
 
@@ -157,6 +170,19 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
             ESP_LOGW(TAG, "Desconectado do broker MQTT");
             break;
 
+        case MQTT_EVENT_PUBLISHED: {
+            portENTER_CRITICAL(&s_log_transfer_mux);
+            bool log_transfer_active = s_log_transfer_active;
+            portEXIT_CRITICAL(&s_log_transfer_mux);
+            if (log_transfer_active && s_puback_queue != NULL) {
+                int msg_id = event->msg_id;
+                if (xQueueSend(s_puback_queue, &msg_id, 0) != pdTRUE) {
+                    ESP_LOGW(TAG, "Fila de PUBACK cheia; confirmacao descartada");
+                }
+            }
+            break;
+        }
+
         case MQTT_EVENT_DATA:
         if (event->retain) {
             ESP_LOGW(TAG, "Comando retido ignorado por seguranca");
@@ -171,6 +197,201 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
 
         default:
             break;
+    }
+}
+
+static void clear_publish_acks(void)
+{
+    int msg_id;
+    while (xQueueReceive(s_puback_queue, &msg_id, 0) == pdTRUE) {
+    }
+}
+
+static void set_log_transfer_active(bool active)
+{
+    portENTER_CRITICAL(&s_log_transfer_mux);
+    s_log_transfer_active = active;
+    portEXIT_CRITICAL(&s_log_transfer_mux);
+}
+
+static bool wait_for_publish_ack(int expected_msg_id)
+{
+    const TickType_t timeout = pdMS_TO_TICKS(MQTT_LOG_ACK_TIMEOUT_MS);
+    const TickType_t started = xTaskGetTickCount();
+
+    while ((xTaskGetTickCount() - started) < timeout) {
+        if ((xEventGroupGetBits(s_ipc->evt_system) & EVT_MQTT_OK) == 0) {
+            return false;
+        }
+
+        TickType_t elapsed = xTaskGetTickCount() - started;
+        TickType_t remaining = timeout - elapsed;
+        int acked_msg_id;
+        if (xQueueReceive(s_puback_queue, &acked_msg_id, remaining) != pdTRUE) {
+            return false;
+        }
+        if (acked_msg_id == expected_msg_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool publish_log_frame(cJSON *frame)
+{
+    if (frame == NULL) {
+        ESP_LOGE(TAG, "Could not allocate CSV transfer frame");
+        return false;
+    }
+    if (s_client == NULL ||
+        (xEventGroupGetBits(s_ipc->evt_system) & EVT_MQTT_OK) == 0) {
+        cJSON_Delete(frame);
+        return false;
+    }
+
+    char *payload = cJSON_PrintUnformatted(frame);
+    cJSON_Delete(frame);
+    if (payload == NULL) {
+        ESP_LOGE(TAG, "Could not serialize CSV transfer frame");
+        return false;
+    }
+
+    int msg_id = esp_mqtt_client_publish(s_client, APP_MQTT_TOPIC_LOG,
+                                         payload, 0, 1, 0);
+    cJSON_free(payload);
+    if (msg_id < 0) {
+        ESP_LOGE(TAG, "Could not queue CSV transfer frame");
+        return false;
+    }
+    if (!wait_for_publish_ack(msg_id)) {
+        ESP_LOGE(TAG, "Timed out waiting for CSV frame PUBACK (id=%d)", msg_id);
+        return false;
+    }
+    return true;
+}
+
+static cJSON *new_log_frame(const char *type, uint32_t transfer_id)
+{
+    cJSON *frame = cJSON_CreateObject();
+    if (frame == NULL ||
+        cJSON_AddStringToObject(frame, "type", type) == NULL ||
+        cJSON_AddNumberToObject(frame, "transfer_id", transfer_id) == NULL) {
+        cJSON_Delete(frame);
+        return NULL;
+    }
+    return frame;
+}
+
+static bool publish_log_error(uint32_t transfer_id, const char *reason)
+{
+    cJSON *frame = new_log_frame("error", transfer_id);
+    if (frame == NULL ||
+        cJSON_AddStringToObject(frame, "reason", reason) == NULL) {
+        cJSON_Delete(frame);
+        ESP_LOGE(TAG, "Could not create CSV export error frame");
+        return false;
+    }
+    return publish_log_frame(frame);
+}
+
+static bool publish_csv_log_frames(uint32_t transfer_id)
+{
+    size_t file_size = 0;
+    esp_err_t err = storage_log_size(&file_size);
+    if (err != ESP_OK) {
+        const char *reason = (err == ESP_ERR_NOT_FOUND) ? "log_not_found" : "read_error";
+        ESP_LOGW(TAG, "CSV export cannot start: %s", reason);
+        publish_log_error(transfer_id, reason);
+        return false;
+    }
+
+    cJSON *start = new_log_frame("start", transfer_id);
+    if (start == NULL ||
+        cJSON_AddNumberToObject(start, "size", (double)file_size) == NULL ||
+        cJSON_AddNumberToObject(start, "chunk_size", MQTT_LOG_CHUNK_SIZE) == NULL) {
+        cJSON_Delete(start);
+        ESP_LOGE(TAG, "Could not create CSV export start frame");
+        return false;
+    }
+    if (!publish_log_frame(start)) {
+        return false;
+    }
+
+    size_t offset = 0;
+    uint32_t sequence = 0;
+    char chunk[MQTT_LOG_CHUNK_SIZE + 1U];
+    while (offset < file_size) {
+        size_t requested = file_size - offset;
+        if (requested > MQTT_LOG_CHUNK_SIZE) {
+            requested = MQTT_LOG_CHUNK_SIZE;
+        }
+
+        size_t bytes_read = 0;
+        err = storage_read_log(offset, chunk, requested, &bytes_read);
+        if (err != ESP_OK || bytes_read != requested) {
+            ESP_LOGE(TAG, "CSV read failed at offset %u",
+                     (unsigned)offset);
+            publish_log_error(transfer_id, "read_error");
+            return false;
+        }
+        chunk[bytes_read] = '\0';
+
+        cJSON *frame = new_log_frame("chunk", transfer_id);
+        if (frame == NULL ||
+            cJSON_AddNumberToObject(frame, "seq", sequence) == NULL ||
+            cJSON_AddStringToObject(frame, "data", chunk) == NULL) {
+            cJSON_Delete(frame);
+            ESP_LOGE(TAG, "Could not create CSV chunk frame");
+            return false;
+        }
+        if (!publish_log_frame(frame)) {
+            return false;
+        }
+
+        offset += bytes_read;
+        sequence++;
+    }
+
+    cJSON *end = new_log_frame("end", transfer_id);
+    if (end == NULL ||
+        cJSON_AddNumberToObject(end, "chunks", sequence) == NULL) {
+        cJSON_Delete(end);
+        ESP_LOGE(TAG, "Could not create CSV export end frame");
+        return false;
+    }
+    if (!publish_log_frame(end)) {
+        return false;
+    }
+
+    ESP_LOGI(TAG, "CSV export complete (id=%lu, bytes=%u, chunks=%lu)",
+             (unsigned long)transfer_id, (unsigned)file_size,
+             (unsigned long)sequence);
+    return true;
+}
+
+static bool publish_csv_log(void)
+{
+    set_log_transfer_active(true);
+    clear_publish_acks();
+    uint32_t transfer_id = (uint32_t)xTaskGetTickCount();
+    bool result = publish_csv_log_frames(transfer_id);
+    set_log_transfer_active(false);
+    return result;
+}
+
+static void task_csv_transfer(void *pvParameters)
+{
+    (void)pvParameters;
+    uint8_t request;
+
+    while (true) {
+        if (xQueueReceive(s_log_request_queue, &request, portMAX_DELAY) == pdTRUE) {
+            if ((xEventGroupGetBits(s_ipc->evt_system) & EVT_MQTT_OK) != 0) {
+                publish_csv_log();
+            } else {
+                ESP_LOGW(TAG, "CSV export unavailable: MQTT disconnected");
+            }
+        }
     }
 }
 
@@ -317,8 +538,17 @@ static bool publish_telemetry_json(const telemetry_sample_t *sample, int qos)
 void task_comm(void *pvParameters)
 {
     s_ipc = (sys_ipc_t *)pvParameters;
+    s_puback_queue = xQueueCreate(QUEUE_LOG_LEN, sizeof(int));
+    s_log_request_queue = xQueueCreate(2, sizeof(uint8_t));
     s_m_latest = xSemaphoreCreateMutex();
+    configASSERT(s_puback_queue != NULL);
+    configASSERT(s_log_request_queue != NULL);
     configASSERT(s_m_latest != NULL);
+    if (xTaskCreatePinnedToCore(task_csv_transfer, "task_csv", TASK_COMM_STACK,
+                                NULL, TASK_COMM_PRIO - 1, NULL, 0) != pdPASS) {
+        ESP_LOGE(TAG, "Could not create CSV transfer task");
+        vTaskDelete(NULL);
+    }
 
     uint8_t decimation = 0;
     idle_pub_cache_t cache = { .state = -1 }; /* -1 garante publicacao inicial */
