@@ -63,7 +63,7 @@
 #define PIN_OLED_SDA            GPIO_NUM_21
 #define PIN_OLED_SCL            GPIO_NUM_22
 #define OLED_I2C_PORT           0               /*Controlador I2C 0 */
-#define OLED_I2C_ADDR           0x3C            /* Endereço I2C do OLED (TESTAR) */
+#define OLED_I2C_ADDR           0x3C            /* Endereço I2C do OLED  */
 #define OLED_I2C_FREQ_HZ        370000          /* 370 kHz, valor padrão datasheet */
 
 /* ==========================================================================
