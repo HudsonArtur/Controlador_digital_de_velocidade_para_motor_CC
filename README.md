@@ -1,0 +1,1 @@
+O projeto desenvolve um controlador digital em malha fechada para motor CC com ESP32: encoder em quadratura mede velocidade e sentido, PID discreto processa o erro e gera PWM para ponte H. Inclui identificação experimental, projeto por critérios de desempenho e dashboard Web para referência, ganhos e resposta em tempo real.
