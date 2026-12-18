@@ -1,6 +1,6 @@
 /* Gerenciamento de tipos de dados e estruturas do sistema
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-13
  * Versão: 1.1
  *

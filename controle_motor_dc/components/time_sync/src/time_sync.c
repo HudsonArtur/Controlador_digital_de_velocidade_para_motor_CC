@@ -1,3 +1,12 @@
+/* Execução de sincronização de tempo para o ESP32
+ *
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-16
+ * Versão: 1.1
+ */
+
+
+
 #include "time_sync.h"
 
 #include <stdlib.h>

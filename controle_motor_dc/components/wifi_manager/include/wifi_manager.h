@@ -1,4 +1,9 @@
-/* A REVISAR */
+/* Gerenciador de Wi-Fi para o ESP32
+ *
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-16
+ * Versão: 1.1
+ */
 
 #ifndef WIFI_MANAGER_H
 #define WIFI_MANAGER_H

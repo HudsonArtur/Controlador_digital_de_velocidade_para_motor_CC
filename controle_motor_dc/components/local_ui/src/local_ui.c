@@ -1,8 +1,8 @@
 /* Execução de interface local (potenciômetro, botões e LEDs) para o controle de velocidade do motor CC
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima && Hudson Artur de Lima Andrade
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-06
-
+ * Versão: 1.0
 */
 
 #include "local_ui.h"       /* Biblioteca de interface local */

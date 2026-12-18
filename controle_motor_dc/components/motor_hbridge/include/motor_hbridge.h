@@ -1,8 +1,8 @@
 /* Biblioteca para controle de motor CC via ponte H DRV8833 (IN1, IN2, ULT)
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-13
- * Versão: 1.1
+ * Versão: 1.3
 */
 
 #ifndef MOTOR_HBRIDGE_H     /* Guarda de cabecalho */

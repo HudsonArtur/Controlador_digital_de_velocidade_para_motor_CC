@@ -1,4 +1,14 @@
-// components/control_loop/src/control_loop.c
+/* Executa a tarefa de controle PID, lê o encoder e aciona o motor via ponte H
+
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-02
+ * Versão: 1.2
+
+
+*/
+
+
+
 #include "control_loop.h"
 
 #include <math.h>

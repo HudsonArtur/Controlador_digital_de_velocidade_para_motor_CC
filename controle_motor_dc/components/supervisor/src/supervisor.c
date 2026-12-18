@@ -1,7 +1,7 @@
 /* Executa a FSM de supervisão do sistema, incluindo monitoramento de falhas,
  * leitura de botoes e potenciometro, e envio de comandos para a FSM de controle
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-13
  * Versão: 1.1
 

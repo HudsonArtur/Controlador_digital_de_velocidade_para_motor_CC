@@ -1,7 +1,7 @@
-/* Main fase 3: Inicialização do IPC e criação das tasks do FreeRTOS
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-07
- * Versão: 1.0
+/* Main final: Tarefas FreeRTOS, FSM de supervisão, PID, seguranca e interface local (OLED + botoes)
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-17
+ * Versão: 1.9
  *
 */
 
@@ -27,8 +27,8 @@
 #include "storage.h"
 
 /* Substitua pelos dados da sua rede Wi-Fi 2.4 GHz */
-#define WIFI_SSID       "CICERA--2G" /* Colocar SSID da rede */
-#define WIFI_PASS       "09016397cd" /* Colocar senha da rede */
+#define WIFI_SSID       "artur" /* Colocar SSID da rede */
+#define WIFI_PASS       "H.Artur1234" /* Colocar senha da rede */
 
 static const char *TAG = "MAIN_FASE3";
 

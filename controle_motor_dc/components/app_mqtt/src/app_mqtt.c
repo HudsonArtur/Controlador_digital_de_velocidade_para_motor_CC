@@ -1,4 +1,11 @@
-/* A REVISAR */
+/* Executa a tarefa de comunicacao MQTT, publica telemetria e recebe comandos remotos
+   via JSON. Tambem implementa exportacao de log CSV via MQTT (com confirmacao QoS 1)
+
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-15
+ * Versão: 1.1
+
+*/
 
 #include <math.h>
 #include <stdio.h>

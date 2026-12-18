@@ -1,4 +1,9 @@
-/* A REVISAR */
+/* Execução do Gerenciador de Wi-Fi para o ESP32 em modo STA (com reconexao automatica) e SNTP
+ *
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-16
+ * Versão: 1.1
+ */
 
 #include "wifi_manager.h"
 

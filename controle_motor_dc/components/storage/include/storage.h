@@ -1,3 +1,12 @@
+/* Biblioteca de armazenamento de parâmetros e logs para o ESP32
+ *
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-14
+ * Versão: 1.1
+
+*/
+
+
 #pragma once
 
 #include <stddef.h>

@@ -1,8 +1,8 @@
 /* Bibilioteca de interface local (potenciometro, botoes e LEDs) para o ESP32.
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima && Hudson Artur de Lima Andrade
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-07
-
+ * Versão: 1.0
 */
 
 #ifndef LOCAL_UI_H      /* Guarda de cabecalho */

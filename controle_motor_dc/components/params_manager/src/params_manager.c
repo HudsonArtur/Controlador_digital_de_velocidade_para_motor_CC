@@ -1,6 +1,6 @@
 /* Execução dos parâmetros de controle, limites operacionais e funções auxiliares 
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-02
  * Versão: 1.0
  *

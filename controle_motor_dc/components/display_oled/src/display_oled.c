@@ -1,6 +1,6 @@
 /* Execução do driver do display OLED SSD1306 via I2C
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2024-06-05
  * Versão: 1.0
 

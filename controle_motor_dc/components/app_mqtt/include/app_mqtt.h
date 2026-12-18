@@ -1,4 +1,11 @@
-/* A REVISAR */
+/* Bibloteca de comunicação MQTT
+
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-15
+ * Versão: 1.1 
+
+
+*/
 
 #ifndef APP_MQTT_H
 #define APP_MQTT_H
