@@ -1,4 +1,13 @@
-// components/pid/src/pid.c
+/* Execução de controle PID digital com anti-windup para o ESP32
+ *
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-01
+ * Versão: 1.0
+
+*/
+
+
+
 #include "pid.h"
 
 void pid_init(pid_t *p, const control_params_t *cp) {

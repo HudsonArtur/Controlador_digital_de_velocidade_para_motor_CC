@@ -1,10 +1,9 @@
 /* Gerenciamento de parâmetros do sistema, limites operacionais e funções auxiliares
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-02
  * Versão: 1.0
  *
-
 */
 
 #ifndef PARAMS_MANAGER_H    /* Guarda de cabecalho */
@@ -15,9 +14,9 @@
 /* Limites operacionais, padrão de fabrica */
 #define DEFAULT_MAX_RPM         170.0f  /* RPM nominal */
 #define DEFAULT_SETPOINT_RPM    0.0f
-#define DEFAULT_PID_KP          1.0f
-#define DEFAULT_PID_KI          0.10f
-#define DEFAULT_PID_KD          0.01f
+#define DEFAULT_PID_KP          0.2f
+#define DEFAULT_PID_KI          1.20f
+#define DEFAULT_PID_KD          0.00f
 #define DEFAULT_OUT_MIN_PCT     0.0f
 #define DEFAULT_OUT_MAX_PCT     100.0f
 

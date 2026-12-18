@@ -1,19 +1,18 @@
 /* Gerenciamento de tipos de dados e estruturas do sistema
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
- * Data: 2026-12-02
- * Versão: 1.0
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
+ * Data: 2026-12-13
+ * Versão: 1.1
  *
-
 */
 
 
 #ifndef CONTROL_TYPES_H     /* Guarda de cabecalho */
 #define CONTROL_TYPES_H     /* Definição de cabecalho */
 
-#include <stdbool.h>        /* Uso de variaveis booleanas */
-#include <stdint.h>         /* Uso de tipos de dados de tamanho fixo */
-#include "freertos/FreeRTOS.h"
+#include <stdbool.h>                /* Uso de variaveis booleanas */
+#include <stdint.h>                 /* Uso de tipos de dados de tamanho fixo */
+#include "freertos/FreeRTOS.h"      /* Biblioteca do FreeRTOS */
 #include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -64,7 +63,7 @@ typedef struct {
     ctrl_mode_t mode;
 } control_params_t;
 
-/* Amostra enviada pela q_telemetry para publicar no tópico MQTT*/
+/* Amostra enviada pela q_telemetry para publicar no tópico MQTT */
 typedef struct {
     float       rpm_measured;
     float       rpm_setpoint;
@@ -81,7 +80,17 @@ typedef struct {
     uint32_t    fault_code;
     char        fault_msg[64];
     uint32_t    timestamp_ms;
+    bool        comm_warn;         /* true = perda de enlace durante a operacao */
+    bool        comm_fault_enable; /* false = so sinaliza; true = para o motor */
+    uint32_t    mqtt_drop_count;   /* Total de desconexoes do broker desde o boot */
 } sys_status_t;
+
+typedef struct {
+    uint32_t timestamp_ms;
+    sys_state_t state;
+    uint32_t fault_code;
+    char event[64];
+} system_log_entry_t;
 
 /* Tipos de comando enviados via q_cmd */
 typedef enum {
@@ -91,7 +100,9 @@ typedef enum {
     CMD_SET_SETPOINT,
     CMD_SET_GAINS,
     CMD_SET_DIRECTION,
-    CMD_SET_MODE
+    CMD_SET_MODE,
+    CMD_SET_COMM_TRIP,
+    CMD_ACK_COMM_WARN
 } cmd_type_t;
 
 typedef struct {
@@ -102,6 +113,7 @@ typedef struct {
     float      kd;
     bool       direction_fwd;
     ctrl_mode_t mode;
+    bool       comm_fault_enable;
 } control_cmd_t;
 
 typedef struct {
@@ -111,6 +123,7 @@ typedef struct {
     QueueHandle_t q_telemetry;
     QueueHandle_t q_cmd;
     QueueHandle_t q_log;
+    TaskHandle_t h_task_control;        /* Handle para leitura da tarefa de controle */
 } sys_ipc_t;
 
 extern control_params_t g_shared_params;

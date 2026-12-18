@@ -1,6 +1,6 @@
 /* Execução dos parâmetros de controle, limites operacionais e funções auxiliares 
  *
- * Autor: João Antônio Pedro Dimitri Farias Martins de Lima
+ * Autores: João Antônio Pedro Dimitri Farias Martins de Lima e Hudson Artur de Lima Andrade
  * Data: 2026-12-02
  * Versão: 1.0
  *
@@ -24,6 +24,7 @@ sys_status_t g_shared_status = {
     .state = SYS_INIT,
     .fault_code = FAULT_NONE,
 };
+
 
 /* Carrega os valores padrão, recebendo o endereço de memória do struct */
 /* Essa funçao prepara os dados no modo local, porem não liga o motor e nem inicia o controle */
@@ -79,3 +80,4 @@ const char *sys_state_to_str(sys_state_t state)
         default:          return "UNKNOWN";     /* Tratamento para estados não reconhecidos no fsm_manager */
     }
 }
+
